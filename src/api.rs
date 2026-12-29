@@ -454,30 +454,43 @@ async fn bg_nhap(State(a): S, m: Multipart) -> Kq {
     Ok(Json(json!({ "id": id })))
 }
 /// Lấy lại giá mới nhất theo bảng giá cho các mã đang dùng; đồng thời dò lại các dòng chưa có giá.
-async fn bg_cap_nhat_gia(State(a): S, Path(id): Path<i64>) -> Kq {
+/// Đơn vị tính của một mã trong bảng giá (bộ nhiều món thì lấy theo món đầu).
+fn don_vi_cua(kho: &khop::Kho, ma: &str) -> String {
+    let dau = ma.split(" + ").next().unwrap_or("").split(" | ").next().unwrap_or("");
+    [ma, dau].iter().find_map(|m| kho.theo_ma.get(&khop::chuan_ma(m))).map(|&i| kho.sp[i].don_vi.clone()).unwrap_or_default()
+}
+#[derive(Deserialize)]
+struct CapNhatGia { #[serde(default)] doi_gia: bool }
+/// Điền mã, hãng, đơn vị và giá cho mọi dòng chưa có giá. Dòng đã có giá mà khác bảng giá hiện tại
+/// thì chỉ báo ra, đến khi người dùng đồng ý (doi_gia) mới đổi.
+async fn bg_cap_nhat_gia(State(a): S, Path(id): Path<i64>, Json(x): Json<CapNhatGia>) -> Kq {
     let kho = a.kho();
     let mut c = a.db();
     let tx = c.transaction()?;
-    let ds: Vec<(i64, String, String, Option<i64>)> = tx.prepare("SELECT d.id,d.mo_ta,d.ma,d.don_gia FROM dong d JOIN tu_dien t ON t.id=d.tu_id WHERE t.bao_gia_id=? AND d.la_nhom=0")?
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
-    let mut doi = 0;
-    for (did, mo_ta, ma, gia) in ds {
-        if let Some((g, _)) = kho.gia_theo_ma(&ma) {
-            if gia != Some(g) {
+    type D = (i64, String, String, Option<i64>, String, String, String);
+    let ds: Vec<D> = tx.prepare("SELECT d.id,d.mo_ta,d.ma,d.don_gia,d.hang,d.don_vi,d.trang_thai FROM dong d JOIN tu_dien t ON t.id=d.tu_id WHERE t.bao_gia_id=? AND d.la_nhom=0 ORDER BY t.thu_tu,d.thu_tu")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<Result<_, _>>()?;
+    let (mut dien, mut chua, mut doi, mut khac) = (0, 0, 0, vec![]);
+    for (did, mo_ta, ma, gia, hang, dv, tt) in ds {
+        if let Some(cu) = gia {
+            let Some((moi, _)) = kho.gia_theo_ma(&ma).filter(|g| g.0 != cu) else { continue };
+            if x.doi_gia {
                 doi += 1;
-                tx.execute("UPDATE dong SET don_gia=? WHERE id=?", params![g, did])?;
+                tx.execute("UPDATE dong SET don_gia=? WHERE id=?", params![moi, did])?;
+            } else {
+                khac.push(json!({ "mo_ta": mo_ta, "ma": ma, "cu": cu, "moi": moi, "tay": tt == "tay" }));
             }
-        } else if gia.is_none() {
-            let k = kho.tu_dien(&mo_ta, &ma, None);
-            if k.don_gia.is_some() {
-                doi += 1;
-                tx.execute("UPDATE dong SET ma=?,hang=?,don_gia=?,trang_thai=?,ly_do=? WHERE id=?", params![k.ma, k.hang, k.don_gia, k.trang_thai, k.ly_do, did])?;
-            }
+            continue;
         }
+        let k = kho.tu_dien(&mo_ta, &ma, None);
+        if k.don_gia.is_some() { dien += 1 } else { chua += 1 }
+        let hang = if k.hang.is_empty() { hang } else { k.hang };
+        let dv = if dv.trim().is_empty() { don_vi_cua(&kho, &k.ma) } else { dv };
+        tx.execute("UPDATE dong SET ma=?,hang=?,don_vi=?,don_gia=?,trang_thai=?,ly_do=? WHERE id=?", params![k.ma, hang, dv, k.don_gia, k.trang_thai, k.ly_do, did])?;
     }
     tx.commit()?;
     let mut v = xong_bg(&c, id)?;
-    v.0["so_dong_doi"] = json!(doi);
+    v.0["ket_qua"] = json!({ "dien": dien, "chua": chua, "doi": doi, "khac": khac });
     Ok(v)
 }
 
@@ -577,6 +590,8 @@ struct DongSua {
     #[serde(default)] nho: bool,
     /// Thêm mới mà để máy tự dò mã.
     #[serde(default)] tu_do: bool,
+    /// Mã và giá vừa được điền bằng nút "Cập nhật giá theo mô tả", nên giữ nhãn và cảnh báo của máy.
+    #[serde(default)] theo_mo_ta: bool,
     #[serde(default)] sau: Option<i64>,
 }
 impl DongSua {
@@ -595,7 +610,7 @@ async fn dong_them(State(a): S, Path(tu): Path<i64>, Json(d): Json<DongSua>) -> 
     let kho = a.kho();
     let mut c = a.db();
     let bg = bg_cua_tu(&c, tu)?;
-    let k = if d.la_nhom { Default::default() } else if d.tu_do && d.ma.trim().is_empty() && d.don_gia.is_none() { kho.tu_dien(&d.mo_ta, "", None) } else {
+    let k = if d.la_nhom { Default::default() } else if d.theo_mo_ta || d.tu_do && d.ma.trim().is_empty() && d.don_gia.is_none() { kho.tu_dien(&d.mo_ta, "", None) } else {
         khop::KetQua { ma: d.ma.trim().into(), hang: d.hang.clone(), don_gia: d.don_gia, trang_thai: if d.don_gia.is_some() { "tay" } else { "chua" }.into(), ly_do: String::new() }
     };
     let tx = c.transaction()?;
@@ -611,21 +626,55 @@ async fn dong_them(State(a): S, Path(tu): Path<i64>, Json(d): Json<DongSua>) -> 
     if d.nho { a.tai_lai(&c)? }
     xong_bg(&c, bg)
 }
+#[derive(Deserialize)]
+struct DongNhanh { mo_ta: String, so_luong: f64, #[serde(default)] don_vi: String }
+#[derive(Deserialize)]
+struct NhieuDong { dong: Vec<DongNhanh> }
+/// Nhập nhanh: chỉ ghi mô tả và số lượng, mã và giá để trống chờ bấm "Cập nhật giá".
+async fn dong_them_nhieu(State(a): S, Path(tu): Path<i64>, Json(x): Json<NhieuDong>) -> Kq {
+    if x.dong.is_empty() || x.dong.len() > 2000 { return Err(sai("Mỗi lần thêm từ 1 đến 2000 dòng")) }
+    for d in &x.dong {
+        bat_buoc(&d.mo_ta, "mô tả")?;
+        if d.so_luong < 0.0 { return Err(sai("Số lượng không được âm")) }
+    }
+    let mut c = a.db();
+    let bg = bg_cua_tu(&c, tu)?;
+    let tx = c.transaction()?;
+    let tt: i64 = tx.query_row("SELECT COALESCE(MAX(thu_tu),0) FROM dong WHERE tu_id=?", [tu], |r| r.get(0))?;
+    for (i, d) in x.dong.iter().enumerate() {
+        tx.execute("INSERT INTO dong(tu_id,thu_tu,la_nhom,mo_ta,khoa,ma,hang,don_vi,so_luong,don_gia,trang_thai,ly_do,ghi_chu) VALUES(?,?,0,?,?,'','',?,?,NULL,'cho','','')",
+            params![tu, tt + 1 + i as i64, d.mo_ta.trim(), khop::khoa(&d.mo_ta), d.don_vi.trim(), d.so_luong])?;
+    }
+    tx.commit()?;
+    xong_bg(&c, bg)
+}
 async fn dong_sua(State(a): S, Path(id): Path<i64>, Json(d): Json<DongSua>) -> Kq {
     d.kiem()?;
+    let kho = a.kho();
     let mut c = a.db();
     let (_, bg) = tu_cua_dong(&c, id)?;
     let khoa = khop::khoa(&d.mo_ta);
     let tx = c.transaction()?;
-    let (ma0, gia0, hang0): (String, Option<i64>, String) = tx.query_row("SELECT ma,don_gia,hang FROM dong WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let (ma0, gia0, hang0, khoa0, tt0, ly0): (String, Option<i64>, String, String, String, String) = tx.query_row("SELECT ma,don_gia,hang,khoa,trang_thai,ly_do FROM dong WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
     tx.execute("UPDATE dong SET mo_ta=?,khoa=?,ma=?,hang=?,don_vi=?,so_luong=?,don_gia=?,ghi_chu=? WHERE id=?", params![d.mo_ta.trim(), khoa, d.ma.trim(), d.hang.trim(), d.don_vi.trim(), d.so_luong, d.don_gia, d.ghi_chu.trim(), id])?;
     let doi = ma0 != d.ma.trim() || gia0 != d.don_gia || hang0 != d.hang.trim();
-    let tt = if d.don_gia.is_some() { "tay" } else { "chua" };
-    if doi || d.ap_dung || d.nho {
-        tx.execute("UPDATE dong SET trang_thai=?,ly_do='' WHERE id=?", params![tt, id])?;
+    let may = kho.tu_dien(&d.mo_ta, "", None);
+    let (tt, ly) = if d.theo_mo_ta && d.don_gia.is_some() && may.don_gia == d.don_gia && may.ma == d.ma.trim() { (may.trang_thai.as_str(), may.ly_do.as_str()) }
+        else if d.don_gia.is_some() { ("tay", "") } else { ("chua", "") };
+    // Đổi mô tả mà không đụng tới mã máy đã tự điền: mã cũ không còn căn cứ, để trống chờ dò lại.
+    const DA_SUA: &str = "Mô tả đã sửa nhưng mã và giá vẫn như cũ";
+    let chi_doi_mo_ta = khoa0 != khoa && !d.la_nhom && !doi && !d.nho && !d.theo_mo_ta;
+    let do_lai = chi_doi_mo_ta && (d.don_gia.is_none() || (matches!(tt0.as_str(), "dung" | "can_kiem") && ly0 != DA_SUA));
+    if do_lai {
+        tx.execute("UPDATE dong SET ma=CASE WHEN don_gia IS NULL THEN ma ELSE '' END,hang='',don_gia=NULL,trang_thai='cho',ly_do='' WHERE id=?", [id])?;
+    } else if chi_doi_mo_ta {
+        // Mã do người dùng tự chọn thì giữ, chỉ nhắc kiểm lại.
+        tx.execute("UPDATE dong SET trang_thai='can_kiem',ly_do=? WHERE id=?", params![DA_SUA, id])?;
+    } else if doi || d.ap_dung || d.nho || d.theo_mo_ta {
+        tx.execute("UPDATE dong SET trang_thai=?,ly_do=? WHERE id=?", params![tt, ly, id])?;
     }
-    if d.ap_dung {
-        tx.execute("UPDATE dong SET ma=?,hang=?,don_gia=?,trang_thai=?,ly_do='' WHERE khoa=? AND la_nhom=0 AND tu_id IN (SELECT id FROM tu_dien WHERE bao_gia_id=?)", params![d.ma.trim(), d.hang.trim(), d.don_gia, tt, khoa, bg])?;
+    if d.ap_dung && !chi_doi_mo_ta {
+        tx.execute("UPDATE dong SET ma=?,hang=?,don_vi=CASE WHEN don_vi='' THEN ? ELSE don_vi END,don_gia=?,trang_thai=?,ly_do=? WHERE khoa=? AND la_nhom=0 AND tu_id IN (SELECT id FROM tu_dien WHERE bao_gia_id=?)", params![d.ma.trim(), d.hang.trim(), d.don_vi.trim(), d.don_gia, tt, ly, khoa, bg])?;
     }
     if d.nho { csdl::luu_ghi_nho(&tx, &d.mo_ta, &d.ma, &d.hang, d.don_gia)? }
     tx.commit()?;
@@ -660,7 +709,10 @@ async fn goi_y(State(a): S, Query(m): Query<MoTa>) -> Json<Value> {
             .filter_map(|c| Some((c.to_string(), json!(thong_so::lay(&p.ts, c)?)))).collect();
         json!({ "nhom": p.trang, "loc": loc })
     });
-    Json(json!({ "ds": ds, "bo": bo }))
+    // Kết quả tự điền theo mô tả, dùng cho nút "Cập nhật giá theo mô tả" trong hộp sửa vật tư.
+    let kq = k.tu_dien(&m.mo_ta, "", None);
+    let dv = don_vi_cua(&k, &kq.ma);
+    Json(json!({ "ds": ds, "bo": bo, "kq": kq, "don_vi": dv }))
 }
 
 // ---------- Cài đặt ----------
@@ -764,6 +816,7 @@ pub fn duong_dan(a: Arc<App>) -> Router {
         .route("/api/tu/{id}/chep", post(tu_chep))
         .route("/api/tu/{id}/chuyen", post(tu_chuyen))
         .route("/api/tu/{id}/dong", post(dong_them))
+        .route("/api/tu/{id}/nhieu-dong", post(dong_them_nhieu))
         .route("/api/dong/{id}", put(dong_sua).delete(dong_xoa))
         .route("/api/dong/{id}/chuyen", post(dong_chuyen))
         .route("/api/goi-y", get(goi_y))

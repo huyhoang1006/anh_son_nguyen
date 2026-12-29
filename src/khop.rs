@@ -73,6 +73,8 @@ pub struct Kho {
     pub theo_ma: HashMap<String, usize>,
     pub ghi_nho: HashMap<String, GhiNho>,
     pub khung_mccb: f64,
+    /// Tên các dòng hàng có trong bảng giá, chữ thường.
+    pub dong_hang: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -118,7 +120,7 @@ bieu_thuc! {
     M_VOL = r"^NP96-V (\d+)V";
     M_SPD = r"^(NXU|NU6)-IIG (\d+)[kK]A/(\d+)V (\dP(?:\+N)?)";
     M_ATS = r"^NXZ[MB]?-(\d+)[SH]?/([34])[A-Z]* (\d+)A";
-    M_TU = r"^(NWC\d|BZMJ) 0\.(\d+)-([\d.]+)-([13])$";
+    M_TU = r"^(NWC\d|BZMJ)[ -]0\.(\d+)-([\d.]+)-([13])$";
     // --- câu mô tả của khách (đã bỏ dấu, chữ thường) ---
     Y_CUC = r"\b([1-4])\s*(?:p|pha|cuc|pole|poles)(\s*\+\s*n)?\b";
     Y_KA = r"(\d+(?:\.\d+)?)\s*ka\b";
@@ -133,6 +135,9 @@ bieu_thuc! {
     Y_CDONG = r"\b[bcd](\d+)\b";
     Y_ICS = r"Ics \(kA\): ([\d.]+)";
     Y_KVAR = r"(\d+(?:\.\d+)?)\s*kvar\b";
+    Y_KW = r"(\d+(?:\.\d+)?)\s*kw\b";
+    Y_SO_TRAN = r"(?:^|\s)\d{2,}(?:\s|$)";
+    SO_LE = r"\d+(?:\.\d+)?";
 }
 
 /// Bỏ dấu tiếng Việt, về chữ thường, gộp khoảng trắng.
@@ -238,8 +243,13 @@ pub struct YeuCau {
     pub volt: Option<f64>,
     pub cong: Option<String>,
     pub kvar: Option<f64>,
+    pub kw: Option<f64>,
     pub keo_ra: bool,
     pub mau: Vec<&'static str>,
+    /// Loại hàng chưa có luật chọn riêng (biến tần, cầu dao...): dò theo cột thông số của các trang này.
+    pub trang: Vec<String>,
+    /// Tên dòng hàng khách ghi thẳng trong mô tả, ví dụ "nxms" hoặc "nxb-63h": chỉ được chọn trong dòng đó.
+    pub dong_hang: Vec<String>,
     pub chuoi: String,
 }
 
@@ -259,7 +269,10 @@ pub fn phan_tich_mo_ta(mo_ta: &str) -> YeuCau {
         ty_so: lay(&Y_TYSO),
         volt: lay(&Y_VOLT),
         kvar: lay(&Y_KVAR),
-        cong: Y_CONG.captures(&s).and_then(|c| c.get(1).or(c.get(2)).map(|x| x.as_str().to_uppercase())),
+        kw: lay(&Y_KW),
+        cong: Y_CONG.captures(&s).and_then(|c| c.get(1).or(c.get(2)).map(|x| x.as_str().to_uppercase()))
+            // Đường cong ghi rời: "MCB 3P 32A 10kA D".
+            .or_else(|| s.split_whitespace().find(|w| ["b", "c", "d"].contains(w)).map(str::to_uppercase)),
         keo_ra: co(&["drawout", "draw out", "keo ra", "withdraw", "di dong"]),
         ..Default::default()
     };
@@ -273,10 +286,31 @@ pub fn phan_tich_mo_ta(mo_ta: &str) -> YeuCau {
     }
     let chong_ro = co(&["chong giat", "chong ro", "chong dong ro", "dong ro"]);
     let khoi = co(&["mccb", "khoi"]);
+    let tu = |t: &str| s.split(|c: char| !c.is_alphanumeric()).any(|w| w == t);
+    for (dau_hieu, trang) in [
+        (&["afdd", "ho quang"][..], &["AFDD"][..]),
+        (&["bien tan", "vfd", "inverter"], &["NVF2L VFD", "NVF5 VFD", "NVF2G-S VFD", "NVF7 VFD"]),
+        (&["khoi dong mem", "soft start"], &["Soft Starter"]),
+        (&["khoi dong dong co", "motor starter", "mpcb", "cb bao ve dong co"], &["Motor Starter"]),
+        (&["dao cach ly", "disconnector", "isolator", "cau dao cach ly", "load break"], &["Disconnector"]),
+        (&["changeover", "chuyen mach", "cam switch"], &["Changeover Switch"]),
+        (&["cong tac hanh trinh", "limit switch", "travel switch"], &["Limit switch"]),
+        (&["nut nhan", "nut an", "push button", "nut dung khan"], &["Push Button"]),
+        (&["o cam cong nghiep", "phich cam cong nghiep", "industrial socket", "industry socket"], &["Industry socket"]),
+        (&["ro le", "role", "relay", "timer"], &["Relay & Timer"]),
+        (&["tu bu", "tu dien bu", "capacitor"], &["Capacitor Bank"]),
+    ] {
+        if co(dau_hieu) {
+            y.trang = trang.iter().map(|x| x.to_string()).collect();
+            break;
+        }
+    }
     y.loai = if co(&["vo tu", "thanh cai", "busbar", "cap va phu kien", "nhan cong", "phu kien lap dat", "van chuyen"]) {
         Loai::TuLam
     } else if co(&["bien dong", "current transformer"]) || (s.starts_with("ct ") || s.starts_with("ti ")) && y.ty_so.is_some() {
         Loai::BienDong
+    } else if co(&["afdd", "bien tan", "vfd", "inverter", "khoi dong mem", "soft start", "motor starter", "khoi dong dong co", "mpcb"]) {
+        Loai::Khac
     } else if co(&["overload", "ro le nhiet", "relay nhiet", "role nhiet", "thermal"]) {
         Loai::RoLeNhiet
     } else if co(&["contactor", "khoi dong tu", "cong tac to"]) {
@@ -297,7 +331,7 @@ pub fn phan_tich_mo_ta(mo_ta: &str) -> YeuCau {
         Loai::Ats
     } else if (s.contains("acb") || s.contains("may cat khong khi")) && y.dong.is_some() {
         Loai::Acb
-    } else if co(&["aptomat", "ap to mat", "attomat", "at to mat", "atomat"]) {
+    } else if co(&["aptomat", "ap to mat", "attomat", "at to mat", "atomat"]) || tu("cb") {
         if khoi || y.dong.unwrap_or(0.0) > 63.0 || y.ka.unwrap_or(0.0) >= 15.0 { Loai::Mccb } else { Loai::Mcb }
     } else if co(&["cau chi", "fuse"]) {
         if co(&["ruot", "link"]) { Loai::RuotCauChi } else if co(&["de cau", "base"]) { Loai::DeCauChi } else { Loai::CauChi }
@@ -305,9 +339,9 @@ pub fn phan_tich_mo_ta(mo_ta: &str) -> YeuCau {
         Loai::DenBao
     } else if co(&["multimeter", "multi meter", "da nang", "dong ho kts", "power meter", "do da chuc nang"]) {
         Loai::DongHoDaNang
-    } else if co(&["dong ho am", "ammeter", "ampe ke", "ampemet"]) {
+    } else if co(&["dong ho am", "ammeter", "ampe ke", "ampemet", "ampe met", "amp met", "ampere met"]) {
         Loai::DongHoDong
-    } else if co(&["dong ho vol", "dong ho von", "voltmeter", "von ke", "volmet"]) {
+    } else if co(&["dong ho vol", "dong ho von", "voltmeter", "volt met", "von ke", "volmet"]) {
         Loai::DongHoAp
     } else if co(&["bao ve dien ap", "ov/uv", "uv/ov", "bao ve pha", "mat pha", "phase failure"]) {
         Loai::RoLeDienAp
@@ -340,6 +374,19 @@ fn xep(mut ds: Vec<&SanPham>) -> Vec<&SanPham> {
     ds
 }
 
+impl YeuCau {
+    fn dung_dong_hang(&self, p: &SanPham) -> bool {
+        self.dong_hang.is_empty() || {
+            let m = p.ma.to_lowercase();
+            self.dong_hang.iter().all(|d| m.strip_prefix(d.as_str()).is_some_and(|r| {
+                // "nxm" không được khớp "nxmle", "nxm-63" không được khớp "nxm-630".
+                let chu = d.ends_with(|c: char| c.is_ascii_alphabetic());
+                !r.starts_with(|c: char| if chu { c.is_ascii_alphabetic() } else { c.is_ascii_digit() })
+            }) || p.dong_sp.eq_ignore_ascii_case(d))
+        }
+    }
+}
+
 impl Kho {
     pub fn tao(mut sp: Vec<SanPham>, ghi_nho: HashMap<String, GhiNho>, khung_mccb: f64) -> Self {
         crate::thong_so::dien(&mut sp);
@@ -347,7 +394,10 @@ impl Kho {
         for (i, p) in sp.iter().enumerate() {
             theo_ma.entry(chuan_ma(&p.ma)).or_insert(i);
         }
-        Kho { sp, theo_ma, ghi_nho, khung_mccb }
+        let mut dong_hang: Vec<String> = sp.iter().map(|p| p.dong_sp.to_lowercase()).filter(|d| d.len() >= 3).collect();
+        dong_hang.sort();
+        dong_hang.dedup();
+        Kho { sp, theo_ma, ghi_nho, khung_mccb, dong_hang }
     }
 
     /// Giá của một mã. " + " là bộ gồm nhiều món (cộng giá), " | " là chọn một trong các mã (lấy trung bình).
@@ -370,8 +420,144 @@ impl Kho {
         None
     }
 
-    fn loc(&self, f: impl Fn(&ThuocTinh) -> bool) -> Vec<&SanPham> {
-        self.sp.iter().filter(|p| p.gia > 0 && f(&p.t)).collect()
+    fn loc(&self, y: &YeuCau, f: impl Fn(&ThuocTinh) -> bool) -> Vec<&SanPham> {
+        self.sp.iter().filter(|p| p.gia > 0 && f(&p.t) && y.dung_dong_hang(p)).collect()
+    }
+
+    /// Đọc câu mô tả, kèm nhận ra tên dòng hàng của hãng (NXM, NXB-63H, NVF5...) nếu khách ghi thẳng.
+    fn hieu(&self, mo_ta: &str) -> YeuCau {
+        let mut y = phan_tich_mo_ta(mo_ta);
+        y.dong_hang = y.chuoi.split_whitespace().map(|w| w.trim_matches([',', ';', '(', ')'])).filter(|w| {
+            w.len() >= 3 && w.starts_with(|c: char| c.is_ascii_lowercase())
+                && (w.starts_with('n') || w.contains(|c: char| c.is_ascii_digit()))
+                && self.dong_hang.iter().any(|d| w.strip_prefix(d.as_str()).is_some_and(|r| r.is_empty() || r.starts_with(|c: char| c == '-' || c == '/' || c.is_ascii_digit())))
+        }).map(String::from).collect();
+        if !y.dong_hang.is_empty() {
+            let ho: Vec<&SanPham> = self.sp.iter().filter(|p| y.dung_dong_hang(p)).collect();
+            // Chỉ ghi tên dòng, không ghi loại: suy loại từ chính dòng đó.
+            if y.loai == Loai::Khac {
+                y.loai = ho.iter().map(|p| p.t.loai).find(|l| *l != Loai::Khac).unwrap_or_default();
+            }
+            if y.trang.is_empty() || !ho.iter().any(|p| y.trang.contains(&p.trang)) {
+                y.trang = ho.iter().map(|p| p.trang.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            }
+        }
+        y
+    }
+
+    /// Mã hàng nằm nguyên vẹn trong câu mô tả, ví dụ "MCCB NXM-630S/3300 630A".
+    fn ma_trong_mo_ta(&self, mo_ta: &str) -> Option<&SanPham> {
+        let tu: Vec<&str> = mo_ta.split_whitespace().collect();
+        let n = tu.len().min(20);
+        (1..=n).rev().flat_map(|dai| (0..=n - dai).map(move |i| (i, dai))).find_map(|(i, dai)| {
+            let m = chuan_ma(&tu[i..i + dai].join(""));
+            if m.len() < 6 || !m.contains(|c: char| c.is_ascii_digit()) || !m.starts_with(|c: char| c.is_ascii_alphabetic()) { return None }
+            self.theo_ma.get(&m).map(|&i| &self.sp[i])
+        })
+    }
+
+    /// Các loại hàng chưa có luật riêng: mọi điều kiện ghi trong mô tả đều phải khớp cột thông số của mã.
+    fn chon_theo_cot(&self, y: &YeuCau) -> Option<Chon<'_>> {
+        use crate::thong_so::{lay, CUC, DONG, ICU};
+        let so_dau = |x: &str| SO_LE.find(x).map(|m| so(m.as_str()));
+        // "380~480V" là một dải; "220/230V" là các mức rời.
+        let co_volt = |x: &str, v: f64| {
+            let n: Vec<f64> = SO_LE.find_iter(x).map(|m| so(m.as_str())).collect();
+            if n.len() == 2 && x.contains(['~', '-']) { v >= n[0] * 0.95 && v <= n[1] * 1.05 } else { n.iter().any(|a| (a - v).abs() <= v * 0.05) }
+        };
+        let dai = |x: &str| { let n: Vec<f64> = SO_LE.find_iter(x).map(|m| so(m.as_str())).collect(); (n.len() == 2).then(|| (n[0], n[1])) };
+        let mut ds: Vec<&SanPham> = self.sp.iter().filter(|p| p.gia > 0 && y.trang.contains(&p.trang) && y.dung_dong_hang(p)).collect();
+        let (mut mt, mut cb): (Vec<String>, Vec<String>) = (vec![], vec![]);
+        if let Some(k) = y.kw {
+            ds.retain(|p| lay(&p.ts, "Power (KW)").and_then(so_dau) == Some(k));
+            mt.push(format!("{}kW", so_dep(k)));
+        }
+        if let Some(c) = &y.cuc {
+            // Biến tần không có cột số cực, "3 pha" là số pha nguồn vào.
+            ds.retain(|p| match lay(&p.ts, CUC) {
+                Some(x) => x == c,
+                None => [lay(&p.ts, "Phase"), lay(&p.ts, "Input Voltage (VAC)")].into_iter().flatten().any(|x| {
+                    let x = x.to_lowercase();
+                    match c.as_str() { "3P" => x.contains("three") || x == "380", "1P" => x.contains("single"), _ => false }
+                }),
+            });
+            mt.push(c.clone());
+        }
+        if let Some((a, b)) = y.dai {
+            ds.retain(|p| lay(&p.ts, "Setting Current (A)").and_then(dai).is_some_and(|(x, z)| (x - a).abs() < 0.001 && (z - b).abs() < 0.001));
+            mt.push(format!("{}-{}A", so_dep(a), so_dep(b)));
+        } else if let Some(d) = y.dong {
+            let muc = |p: &SanPham| lay(&p.ts, DONG).and_then(so_dau);
+            ds.retain(|p| muc(p).is_some_and(|x| x >= d && x <= d * 1.6) || lay(&p.ts, "Setting Current (A)").and_then(dai).is_some_and(|(x, z)| d >= x && d <= z));
+            if let Some(it) = ds.iter().filter_map(|p| muc(p)).min_by(f64::total_cmp) {
+                ds.retain(|p| muc(p) == Some(it));
+                if it > d { cb.push(format!("Không có mã {}A, lấy mức kế trên {}A", so_dep(d), so_dep(it))) }
+            }
+            mt.push(format!("{}A", so_dep(d)));
+        }
+        if let Some(k) = y.ka {
+            ds.retain(|p| lay(&p.ts, ICU).and_then(so_dau).is_some_and(|x| x >= k));
+            mt.push(format!("{}kA", so_dep(k)));
+        }
+        if let Some(m) = y.ma {
+            ds.retain(|p| lay(&p.ts, "I∆n (mA)").and_then(so_dau) == Some(m));
+            mt.push(format!("{}mA", so_dep(m)));
+        }
+        if let Some(v) = y.volt {
+            ds.retain(|p| ["Input Voltage (VAC)", "Control Voltage", "Voltage"].iter().any(|c| lay(&p.ts, c).is_some_and(|x| co_volt(x, v))));
+            mt.push(format!("{}V", so_dep(v)));
+        }
+        if ds.iter().any(|p| lay(&p.ts, "Curve").is_some()) {
+            let c = y.cong.as_deref().unwrap_or("C");
+            ds.retain(|p| lay(&p.ts, "Curve") == Some(c));
+        }
+        if mt.is_empty() || ds.is_empty() {
+            return None;
+        }
+        ds.sort_by_key(|p| p.gia);
+        if ds.len() > 1 {
+            cb.push(format!("Có {} mã cùng khớp {}, tạm lấy mã rẻ nhất", ds.len(), mt.join(", ")));
+        }
+        Some(Chon { ds, canh_bao: cb, mo_ta: mt.join(", ") })
+    }
+
+    /// Nói rõ vì sao chưa điền được, để người dùng biết phải ghi thêm gì.
+    fn vi_sao(&self, y: &YeuCau) -> String {
+        if y.loai == Loai::TuLam {
+            return "Không có trong bảng giá thiết bị, cần nhập giá".into();
+        }
+        let ten = match y.loai {
+            Loai::Acb => "ACB", Loai::Mccb => "MCCB", Loai::Mcb => "MCB", Loai::Rcbo => "RCBO", Loai::Rccb => "RCCB", Loai::Elcb => "ELCB",
+            Loai::Contactor => "contactor", Loai::RoLeNhiet => "rơ le nhiệt", Loai::BienDong => "biến dòng", Loai::Ats => "ATS",
+            Loai::ChongSet => "chống sét", Loai::TuBu => "tụ bù", Loai::DenBao => "đèn báo", Loai::DongHoDong => "đồng hồ ampe", Loai::DongHoAp => "đồng hồ vôn",
+            _ => "",
+        };
+        let dong_cat = matches!(y.loai, Loai::Acb | Loai::Mccb | Loai::Mcb | Loai::Rcbo | Loai::Rccb | Loai::Elcb | Loai::Contactor | Loai::Ats);
+        if dong_cat && y.dong.is_none() {
+            return if Y_SO_TRAN.is_match(&y.chuoi) { "Có số chưa ghi đơn vị nên không rõ là dòng điện hay gì khác, hãy ghi như 630A 50kA" } else { "Mô tả chưa ghi dòng điện, ví dụ 630A" }.into();
+        }
+        match y.loai {
+            Loai::RoLeNhiet if y.dai.is_none() => return "Mô tả chưa ghi dải chỉnh, ví dụ 23-32A".into(),
+            Loai::BienDong | Loai::DongHoDong if y.ty_so.is_none() => return "Mô tả chưa ghi tỷ số, ví dụ 200/5A".into(),
+            Loai::ChongSet if y.cuc.is_none() => return "Mô tả chưa ghi số cực, ví dụ 4P".into(),
+            _ => {}
+        }
+        let mut dk: Vec<String> = y.dong_hang.iter().map(|x| x.to_uppercase()).collect();
+        dk.extend(y.cuc.clone());
+        if let Some((a, b)) = y.dai { dk.push(format!("{}-{}A", so_dep(a), so_dep(b))) }
+        else if let Some(t) = y.ty_so.filter(|_| matches!(y.loai, Loai::BienDong | Loai::DongHoDong)) { dk.push(format!("{}/5A", so_dep(t))) }
+        else if let Some(x) = y.dong { dk.push(format!("{}A", so_dep(x))) }
+        for (x, dv) in [(y.ka, "kA"), (y.ma, "mA"), (y.kw, "kW"), (y.kvar, "kVAr"), (y.volt, "V")] {
+            if let Some(x) = x { dk.push(format!("{}{dv}", so_dep(x))) }
+        }
+        if ten.is_empty() && y.trang.is_empty() {
+            return "Chưa nhận ra loại thiết bị, hãy ghi thêm tên loại (MCCB, MCB, ACB...) hoặc tự nhập giá".into();
+        }
+        let ten = if ten.is_empty() { y.trang[0].as_str() } else { ten };
+        if dk.is_empty() {
+            return format!("Loại {ten} có nhiều mã, mô tả chưa đủ để chọn. Bấm Sửa để chọn mã");
+        }
+        format!("Không tìm thấy {ten} nào khớp {}", dk.join(", "))
     }
 
     /// Thiết bị đóng cắt: cùng số cực, dòng định mức từ mức yêu cầu trở lên, khả năng cắt đủ, rẻ nhất trước.
@@ -387,7 +573,7 @@ impl Kho {
         if co_ka && y.ka.is_none() {
             cb.push("Mô tả không ghi khả năng cắt (kA)".into());
         }
-        let mut ds = self.loc(|t| {
+        let mut ds = self.loc(y, |t| {
             t.loai == y.loai && t.cuc == cuc && t.dong >= dong && t.dong <= dong * 1.6
                 && y.ka.is_none_or(|k| t.icu.is_some_and(|i| i >= k))
                 && (y.loai != Loai::Acb || t.keo_ra == y.keo_ra)
@@ -415,6 +601,13 @@ impl Kho {
         if nhat.t.dong > dong {
             cb.push(format!("Không có mã {}A, lấy mức kế trên {}A", so_dep(dong), so_dep(nhat.t.dong)));
         }
+        // Giá trong bảng là giá thân máy; phụ kiện kèm theo phải tính riêng.
+        if y.loai != Loai::Acb {
+            let pk = ["shunt", "cuon cat", "cuon dong", "tiep diem phu", "auxiliary", "motor", "dong co", "tay xoay", "rotary handle", "khoa lien dong", "interlock"];
+            if pk.iter().any(|x| y.chuoi.contains(x)) {
+                cb.push("Mô tả có kèm phụ kiện, giá này mới là thân máy".into());
+            }
+        }
         let mut mt = format!("{cuc}, {}A", so_dep(nhat.t.dong));
         if let Some(i) = nhat.t.icu {
             mt += &format!(", Icu {}kA", so_dep(i));
@@ -423,6 +616,11 @@ impl Kho {
     }
 
     fn chon(&self, y: &YeuCau) -> Option<Chon<'_>> {
+        // Loại có luật riêng mà không ra mã, nhưng khách ghi rõ dòng hàng (ví dụ NXMS): thử dò theo cột thông số.
+        self.chon_theo_loai(y).or_else(|| if y.loai == Loai::Khac || !y.dong_hang.is_empty() { self.chon_theo_cot(y) } else { None })
+    }
+
+    fn chon_theo_loai(&self, y: &YeuCau) -> Option<Chon<'_>> {
         let mut cb: Vec<String> = vec![];
         let (ds, mo_ta) = match y.loai {
             Loai::Acb | Loai::Mccb | Loai::Mcb | Loai::Rcbo | Loai::Rccb | Loai::Elcb => return self.chon_dong_cat(y),
@@ -432,7 +630,7 @@ impl Kho {
                 if y.cuc.as_deref().is_some_and(|c| c != "3P") {
                     return None;
                 }
-                let mut ds = self.loc(|t| t.loai == Loai::Contactor && t.volt == Some(volt) && t.dong >= dong && t.dong <= dong * 1.6);
+                let mut ds = self.loc(y, |t| t.loai == Loai::Contactor && t.volt == Some(volt) && t.dong >= dong && t.dong <= dong * 1.6);
                 ds.sort_by(|a, b| (a.t.dong, a.gia).partial_cmp(&(b.t.dong, b.gia)).unwrap());
                 let d = ds.first()?.t.dong;
                 if d > dong {
@@ -443,7 +641,7 @@ impl Kho {
             Loai::RoLeNhiet => {
                 let (a, b) = y.dai?;
                 let lech = |p: &SanPham| p.t.dai.map_or(9.0, |(x, z)| (x - a).abs() / a.max(0.01) + (z - b).abs() / b.max(0.01));
-                let mut ds = self.loc(|t| t.loai == Loai::RoLeNhiet);
+                let mut ds = self.loc(y, |t| t.loai == Loai::RoLeNhiet);
                 ds.retain(|p| lech(p) < 0.6);
                 ds.sort_by(|p, q| (lech(p), p.gia).partial_cmp(&(lech(q), q.gia)).unwrap());
                 let n = ds.first()?;
@@ -455,43 +653,52 @@ impl Kho {
             }
             Loai::BienDong => {
                 let ts = y.ty_so?;
-                (xep(self.loc(|t| t.loai == Loai::BienDong && t.dong == ts)), format!("tỷ số {}/5A", so_dep(ts)))
+                (xep(self.loc(y, |t| t.loai == Loai::BienDong && t.dong == ts)), format!("tỷ số {}/5A", so_dep(ts)))
             }
             Loai::DenBao => {
                 let v = y.volt.unwrap_or(220.0);
-                (xep(self.loc(|t| t.loai == Loai::DenBao && t.volt == Some(v) && (y.mau.is_empty() || y.mau.contains(&t.mau.as_str())))), format!("đèn báo {}V", so_dep(v)))
+                if y.mau.is_empty() {
+                    cb.push("Mô tả không ghi màu đèn".into());
+                }
+                (xep(self.loc(y, |t| t.loai == Loai::DenBao && t.volt == Some(v) && (y.mau.is_empty() || y.mau.contains(&t.mau.as_str())))), format!("đèn báo {}V", so_dep(v)))
             }
-            Loai::RuotCauChi | Loai::DeCauChi => (xep(self.loc(|t| t.loai == y.loai && y.dong.is_none_or(|d| t.dong == d || t.dong == 0.0))), "cầu chì RT28".into()),
-            Loai::DongHoDaNang => (xep(self.loc(|t| t.loai == Loai::DongHoDaNang)), "đồng hồ đa năng".into()),
+            Loai::RuotCauChi | Loai::DeCauChi => (xep(self.loc(y, |t| t.loai == y.loai && y.dong.is_none_or(|d| t.dong == d || t.dong == 0.0))), "cầu chì RT28".into()),
+            Loai::DongHoDaNang => (xep(self.loc(y, |t| t.loai == Loai::DongHoDaNang)), "đồng hồ đa năng".into()),
             Loai::DongHoDong => {
                 let ts = y.ty_so?;
-                (xep(self.loc(|t| t.loai == Loai::DongHoDong && t.dong == ts)), format!("{}/5A", so_dep(ts)))
+                (xep(self.loc(y, |t| t.loai == Loai::DongHoDong && t.dong == ts)), format!("{}/5A", so_dep(ts)))
             }
             Loai::DongHoAp => {
                 let v = y.volt.unwrap_or(500.0);
-                (xep(self.loc(|t| t.loai == Loai::DongHoAp && t.volt == Some(v))), format!("{}V", so_dep(v)))
+                (xep(self.loc(y, |t| t.loai == Loai::DongHoAp && t.volt == Some(v))), format!("{}V", so_dep(v)))
             }
             Loai::HenGio => {
                 cb.push("Kiểm tra kiểu hẹn giờ và tiếp điểm".into());
-                (xep(self.loc(|t| t.loai == Loai::HenGio)), "hẹn giờ 24h".into())
+                (xep(self.loc(y, |t| t.loai == Loai::HenGio)), "hẹn giờ 24h".into())
             }
-            Loai::RoLeDienAp => (xep(self.loc(|t| t.loai == Loai::RoLeDienAp)), "bảo vệ quá áp, thấp áp, mất pha".into()),
+            Loai::RoLeDienAp => (xep(self.loc(y, |t| t.loai == Loai::RoLeDienAp)), "bảo vệ quá áp, thấp áp, mất pha".into()),
             Loai::ChongSet => {
                 let cuc = y.cuc.clone()?;
                 let k = y.ka.unwrap_or(40.0);
                 cb.push("Kiểm tra điện áp làm việc của chống sét".into());
-                (xep(self.loc(|t| t.loai == Loai::ChongSet && t.cuc == cuc && t.icu.is_some_and(|i| i >= k))), format!("{cuc}, {}kA", so_dep(k)))
+                (xep(self.loc(y, |t| t.loai == Loai::ChongSet && t.cuc == cuc && t.icu.is_some_and(|i| i >= k))), format!("{cuc}, {}kA", so_dep(k)))
             }
             Loai::Ats => {
                 let dong = y.dong?;
                 let cuc = y.cuc.clone().unwrap_or("4P".into());
                 cb.push("Kiểm tra kiểu ATS và khả năng cắt".into());
-                (xep(self.loc(|t| t.loai == Loai::Ats && t.cuc == cuc && t.dong == dong)), format!("{cuc}, {}A", so_dep(dong)))
+                (xep(self.loc(y, |t| t.loai == Loai::Ats && t.cuc == cuc && t.dong == dong)), format!("{cuc}, {}A", so_dep(dong)))
             }
             Loai::TuBu => {
                 let q = y.kvar?;
                 cb.push("Kiểm tra điện áp và kiểu tụ".into());
-                (xep(self.loc(|t| t.loai == Loai::TuBu && t.dong == q && t.cuc == "3P" && y.volt.is_none_or(|v| t.volt.is_some_and(|x| (x - v).abs() < 1.0)))), format!("{} kVAr", so_dep(q)))
+                let mut ds = xep(self.loc(y, |t| t.loai == Loai::TuBu && t.dong == q && t.cuc == "3P" && y.volt.is_none_or(|v| t.volt.is_some_and(|x| x > v - 1.0 && x <= v * 1.15))));
+                // Tụ phải chịu được điện áp từ mức yêu cầu trở lên; ưu tiên mức gần nhất.
+                if let (Some(v), Some(gan)) = (y.volt, ds.iter().filter_map(|p| p.t.volt).min_by(f64::total_cmp)) {
+                    ds.retain(|p| p.t.volt == Some(gan));
+                    if gan > v + 1.0 { cb.push(format!("Không có tụ {}V, lấy mức kế trên {}V", so_dep(v), so_dep(gan))) }
+                }
+                (ds, format!("{} kVAr", so_dep(q)))
             }
             Loai::CauChi | Loai::TuLam | Loai::Khac => return None,
         };
@@ -501,9 +708,9 @@ impl Kho {
     /// Cầu chì đủ bộ gồm ruột và đế.
     fn bo_cau_chi(&self, y: &YeuCau) -> Option<(String, i64, String)> {
         let d = y.dong.unwrap_or(2.0);
-        let ruot = self.loc(|t| t.loai == Loai::RuotCauChi && t.dong == d).into_iter().min_by(|a, b| a.t.khung.total_cmp(&b.t.khung))?;
+        let ruot = self.loc(y, |t| t.loai == Loai::RuotCauChi && t.dong == d).into_iter().min_by(|a, b| a.t.khung.total_cmp(&b.t.khung))?;
         let cuc = y.cuc.clone().unwrap_or("1P".into());
-        let de = self.loc(|t| t.loai == Loai::DeCauChi && t.khung == ruot.t.khung && t.cuc == cuc).into_iter().min_by_key(|p| p.gia)?;
+        let de = self.loc(y, |t| t.loai == Loai::DeCauChi && t.khung == ruot.t.khung && t.cuc == cuc).into_iter().min_by_key(|p| p.gia)?;
         let n = so(&cuc[..1]) as i64;
         let ma = std::iter::repeat_n(ruot.ma.clone(), n as usize).chain([de.ma.clone()]).collect::<Vec<_>>().join(" + ");
         Some((ma, ruot.gia * n + de.gia, ruot.hang.clone()))
@@ -528,7 +735,14 @@ impl Kho {
                 ly_do: if self.theo_ma.contains_key(&chuan_ma(ma_co_san)) { "Mã này có trong bảng giá nhưng chưa có giá" } else if ma_co_san.is_empty() { "Giá lấy từ tệp, không đối chiếu được với bảng giá" } else { "Mã này không có trong bảng giá" }.into(),
             };
         }
-        let y = phan_tich_mo_ta(mo_ta);
+        if let Some(p) = self.ma_trong_mo_ta(mo_ta) {
+            let co = p.gia > 0;
+            return KetQua {
+                ma: p.ma.clone(), hang: p.hang.clone(), don_gia: co.then_some(p.gia), trang_thai: if co { "dung" } else { "chua" }.into(),
+                ly_do: if co { "Mô tả có ghi sẵn mã hàng" } else { "Mã này có trong bảng giá nhưng chưa có giá" }.into(),
+            };
+        }
+        let y = self.hieu(mo_ta);
         let xong = |ma: String, hang: String, gia: i64, cb: &[String], ly: String| KetQua {
             ma, hang, don_gia: Some(gia),
             trang_thai: if cb.is_empty() { "dung" } else { "can_kiem" }.into(),
@@ -560,7 +774,7 @@ impl Kho {
             }
             None => KetQua {
                 trang_thai: "chua".into(),
-                ly_do: if y.loai == Loai::TuLam { "Không có trong bảng giá thiết bị, cần nhập giá" } else { "Chưa tìm được mã phù hợp" }.into(),
+                ly_do: self.vi_sao(&y),
                 ..Default::default()
             },
         }
@@ -572,7 +786,7 @@ impl Kho {
 
     /// Các mã để người dùng chọn thay thế.
     pub fn goi_y(&self, mo_ta: &str) -> Vec<GoiY> {
-        let y = phan_tich_mo_ta(mo_ta);
+        let y = self.hieu(mo_ta);
         let mut ra: Vec<GoiY> = vec![];
         if y.loai == Loai::CauChi {
             if let Some((ma, gia, hang)) = self.bo_cau_chi(&y) {
@@ -585,7 +799,7 @@ impl Kho {
         if y.loai == Loai::Mccb {
             // Gợi ý thêm cả khung nhỏ vì thường rẻ hơn.
             if let (Some(d), Some(cuc)) = (y.dong, y.cuc.as_ref()) {
-                let mut nho = self.loc(|t| t.loai == Loai::Mccb && &t.cuc == cuc && t.dong == d && t.khung < self.khung_mccb && y.ka.is_none_or(|k| t.icu.is_some_and(|i| i >= k)));
+                let mut nho = self.loc(&y, |t| t.loai == Loai::Mccb && &t.cuc == cuc && t.dong == d && t.khung < self.khung_mccb && y.ka.is_none_or(|k| t.icu.is_some_and(|i| i >= k)));
                 nho.sort_by_key(|p| p.gia);
                 ra.extend(nho.into_iter().map(Self::goi_y_tu));
             }

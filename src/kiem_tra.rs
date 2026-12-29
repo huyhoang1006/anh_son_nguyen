@@ -62,8 +62,28 @@ fn hieu_nhieu_cach_viet() {
     ] {
         assert_eq!(k.tu_dien(mt, "", None).ma, ma, "{mt}");
     }
+    // Gõ tay ngắn gọn, thứ tự tùy ý, có tên dòng hàng hoặc mã hàng.
+    for (mt, ma) in [
+        ("MCCB 3P 630A 50kA", "NXM-630S/3300 630A"),
+        ("50ka 3p mccb 630 a", "NXM-630S/3300 630A"),
+        ("MCB 3P 32A 10kA D", "NXB-63H 3P D32 10kA"),
+        ("NXM 3P 630A 50kA", "NXM-630S/3300 630A"),
+        ("MCB NB1 2P 20A 6kA", "NB1-63 2P C20 6kA DB"),
+        ("MCCB NXMS 3P 250A", "NXMS-250F/3300 250A"),
+        ("Aptomat NXM-630S/3300 630A", "NXM-630S/3300 630A"),
+        ("NVF5 7.5kW 380V", "NVF5-7.5/TS4-B"),
+        ("Tụ bù NWC5 25kVAr 440V", "NWC5 0.45-25-3"),
+        ("Isolator 3P 100A", "NH40-100/3"),
+        ("AFDD 2P 16A 30mA", "NB4LE-AFD 2P C16 Type A 30mA"),
+    ] {
+        assert_eq!(k.tu_dien(mt, "", None).ma, ma, "{mt}");
+    }
+    // Có giá nhưng phải nhắc người dùng kiểm lại.
+    for mt in ["MCCB 3P 630A", "MCCB 3P 630A 50kA + shunt trip", "Biến tần 7.5kW 380V", "Đèn báo 220V", "Tụ bù 25kVAr 440V"] {
+        assert_eq!(k.tu_dien(mt, "", None).trang_thai, "can_kiem", "{mt}");
+    }
     // Không được đoán bừa khi không có thông tin.
-    for mt in ["MCCB 3P", "Bộ điều khiển trung tâm XYZ", "MCCB 3P 100A 200kA", "Contactor 4P 25A"] {
+    for mt in ["MCCB 3P 630 50", "MCCB NXMS 3P 630A 200kA", "Biến tần", "Timer 220V", "Nút nhấn đỏ", "Quạt hút 220V", "Cáp 4x16", "NA8-2500H-1000M/3 MO-WD 230VAC", "MCCB 3P", "Bộ điều khiển trung tâm XYZ", "MCCB 3P 100A 200kA", "Contactor 4P 25A"] {
         assert_eq!(k.tu_dien(mt, "", None).don_gia, None, "{mt}");
     }
 }

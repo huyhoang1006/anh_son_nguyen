@@ -205,3 +205,12 @@ button.cn{background:var(--luc-nhat);border-color:#a9d9bd;color:var(--luc);font-
   .thanh{gap:10px;padding:0 12px}.dau.dinh{margin:-14px -14px 0;padding:14px}.tt dl>div{padding:9px 14px}
   .dk{grid-template-columns:minmax(0,1fr) 30px}.dk textarea{grid-column:1}.dk button{grid-column:2;grid-row:1}.hinh{grid-template-columns:minmax(0,1fr)}
 }
+
+tr.nhanh td{background:#f7f9ff;border-bottom:0;padding-bottom:4px}
+td #nhanh-mt{width:100%}
+tr.nhanh-gy td{background:#f7f9ff!important;color:var(--muc2);font-size:12.5px;padding-top:0}
+.canh.cho{background:var(--xanh-nhat);color:var(--xanh-dam);border-color:var(--vien)}
+.khac-gia{max-height:50vh;overflow:auto}
+.tu-dien{display:flex;gap:10px;align-items:center;margin-top:-4px}
+.tu-dien button{color:var(--xanh);font-weight:600;white-space:nowrap}
+.tu-dien .sai{color:#a11d22}.tu-dien .dung{color:var(--luc)}.tu-dien .canh-chu{color:#7a4d00}
