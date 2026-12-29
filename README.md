@@ -4,6 +4,12 @@ Phần mềm lập báo giá tủ điện chạy trên Windows, viết bằng Ru
 
 Nhập biểu yêu cầu báo giá của khách (Excel), phần mềm tự dò mã và giá trong bảng giá, tính giá bán theo tủ rồi xuất báo giá ra Excel theo mẫu công ty.
 
+## Đọc sơ đồ một sợi
+
+Ở trang Báo giá, bấm **Đọc sơ đồ một sợi (PDF)**. Phần mềm lấy từng chữ kèm tọa độ trong tệp PDF, ghép các chữ đứng sát nhau (`MCCB`, `3P`, `100A`, `36kA`) thành một thiết bị rồi gom theo tủ. Mã nguồn ở `static/so_do.js`, kiểm tra bằng `node kiem_tra/so_do.js`. Việc đọc diễn ra ngay trong máy, dùng pdf.js của Mozilla (`static/pdfjs`, giấy phép Apache 2.0).
+
+Chỉ đọc được PDF còn chữ thật, xuất từ phần mềm vẽ. Ảnh quét và ký hiệu vẽ bằng nét thì không đọc được.
+
 ## Biên dịch
 
 Cần Rust (https://rustup.rs) và Visual Studio Build Tools.

@@ -453,7 +453,45 @@ async fn bg_nhap(State(a): S, m: Multipart) -> Kq {
     tx.commit()?;
     Ok(Json(json!({ "id": id })))
 }
-/// Lấy lại giá mới nhất theo bảng giá cho các mã đang dùng; đồng thời dò lại các dòng chưa có giá.
+#[derive(Deserialize)]
+struct DongSoDo { #[serde(default)] la_nhom: bool, mo_ta: String, #[serde(default)] don_vi: String, #[serde(default)] so_luong: f64, #[serde(default)] nhac: String }
+#[derive(Deserialize)]
+struct TuSoDo { ten: String, dong: Vec<DongSoDo> }
+#[derive(Deserialize)]
+struct SoDo { #[serde(default)] tep: String, tu: Vec<TuSoDo> }
+/// Lập báo giá từ danh sách thiết bị đọc được trên sơ đồ một sợi (đọc ở phía giao diện, static/so_do.js).
+async fn bg_tu_so_do(State(a): S, Json(x): Json<SoDo>) -> Kq {
+    if x.tu.is_empty() { return Err(sai("Chưa chọn tủ nào")) }
+    for t in &x.tu {
+        bat_buoc(&t.ten, "tên tủ")?;
+        for d in &t.dong {
+            bat_buoc(&d.mo_ta, "mô tả")?;
+            if d.so_luong < 0.0 { return Err(sai("Số lượng không được âm")) }
+        }
+    }
+    let kho = a.kho();
+    let mut c = a.db();
+    let tx = c.transaction()?;
+    let id = tao_bg(&tx, "BIỂU CHI TIẾT VẬT TƯ THIẾT BỊ TỦ ĐIỆN")?;
+    if !x.tep.trim().is_empty() { tx.execute("UPDATE bao_gia SET ghi_chu=? WHERE id=?", params![format!("Lập từ sơ đồ: {}", x.tep.trim()), id])?; }
+    for (i, t) in x.tu.iter().enumerate() {
+        tx.execute("INSERT INTO tu_dien(bao_gia_id,thu_tu,ten,ma,hang,don_vi,so_luong) VALUES(?,?,?,'','','Tủ',1)", params![id, i as i64 + 1, t.ten.trim()])?;
+        let tu = tx.last_insert_rowid();
+        for (j, d) in t.dong.iter().enumerate() {
+            let mut k = if d.la_nhom { Default::default() } else { kho.tu_dien(&d.mo_ta, "", None) };
+            // Chỗ bản vẽ ghi thiếu thì dù tìm được mã cũng phải nhắc kiểm lại.
+            if !d.nhac.trim().is_empty() {
+                if k.don_gia.is_some() && k.trang_thai == "dung" { k.trang_thai = "can_kiem".into(); k.ly_do.clear(); }
+                k.ly_do = [d.nhac.trim(), k.ly_do.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
+            }
+            let dv = if d.don_vi.is_empty() && !d.la_nhom { don_vi_cua(&kho, &k.ma) } else { d.don_vi.clone() };
+            tx.execute("INSERT INTO dong(tu_id,thu_tu,la_nhom,mo_ta,khoa,ma,hang,don_vi,so_luong,don_gia,trang_thai,ly_do,ghi_chu) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'')",
+                params![tu, j as i64 + 1, d.la_nhom, d.mo_ta.trim(), khop::khoa(&d.mo_ta), k.ma, k.hang, dv, d.so_luong, k.don_gia, k.trang_thai, k.ly_do])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Json(json!({ "id": id })))
+}
 /// Đơn vị tính của một mã trong bảng giá (bộ nhiều món thì lấy theo món đầu).
 fn don_vi_cua(kho: &khop::Kho, ma: &str) -> String {
     let dau = ma.split(" + ").next().unwrap_or("").split(" | ").next().unwrap_or("");
@@ -792,6 +830,10 @@ pub fn duong_dan(a: Arc<App>) -> Router {
     Router::new()
         .route("/", get(|| async { Html(include_str!("../static/index.html")) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../static/app.js")) }))
+        .route("/so_do.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../static/so_do.js")) }))
+        // pdf.js của Mozilla (giấy phép Apache 2.0), dùng để đọc và vẽ bản vẽ PDF ngay trong máy.
+        .route("/pdfjs/pdf.min.mjs", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_bytes!("../static/pdfjs/pdf.min.mjs").as_slice()) }))
+        .route("/pdfjs/pdf.worker.min.mjs", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_bytes!("../static/pdfjs/pdf.worker.min.mjs").as_slice()) }))
         .route("/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../static/style.css")) }))
         .route("/bieu_tuong.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../static/bieu_tuong.png").as_slice()) }))
         .route("/logo.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../static/logo.png").as_slice()) }))
@@ -807,6 +849,7 @@ pub fn duong_dan(a: Arc<App>) -> Router {
         .route("/api/ghi-nho/{id}", put(gn_sua).delete(gn_xoa))
         .route("/api/bao-gia", get(bg_ds).post(bg_them))
         .route("/api/bao-gia/nhap", post(bg_nhap))
+        .route("/api/bao-gia/tu-so-do", post(bg_tu_so_do))
         .route("/api/bao-gia/{id}", get(bg_xem).put(bg_sua).delete(bg_xoa))
         .route("/api/bao-gia/{id}/chep", post(bg_chep))
         .route("/api/bao-gia/{id}/cap-nhat-gia", post(bg_cap_nhat_gia))

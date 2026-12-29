@@ -81,7 +81,7 @@ let dsBG = [], timBG = '';
 async function trangBaoGia(con = () => true) {
   dsBG = await goi('bao-gia');
   if (!con()) return;
-  khung('bao-gia').innerHTML = `<div class="dau"><h1>Báo giá</h1><button data-act="bg-moi">Tạo báo giá trống</button><button class="ch" data-act="bg-nhap">Nhập biểu của khách (Excel)</button></div>
+  khung('bao-gia').innerHTML = `<div class="dau"><h1>Báo giá</h1><button data-act="bg-moi">Tạo báo giá trống</button><button data-act="bg-so-do">Đọc sơ đồ một sợi (PDF)</button><button class="ch" data-act="bg-nhap">Nhập biểu của khách (Excel)</button></div>
   <div class="the">${dsBG.length ? `<div class="loc"><input type="search" id="tim-bg" value="${esc(timBG)}" placeholder="Tìm theo số báo giá, khách hàng, tên biểu" aria-label="Tìm báo giá"></div><div class="cuon"><table><thead><tr><th>Số báo giá</th><th>Khách hàng</th><th>Tên biểu</th><th>Ngày</th><th class="so">Số tủ</th><th class="so">Tổng cộng (gồm VAT)</th><th>Trạng thái</th><th></th></tr></thead><tbody id="ds-bg"></tbody></table></div>`
     : `<div class="trong"><h2>Chưa có báo giá nào</h2><p>Nhập tệp Excel yêu cầu báo giá của khách, phần mềm sẽ tự điền mã và giá theo bảng giá.</p><button class="ch" data-act="bg-nhap">Nhập biểu của khách</button></div>`}</div>`;
   if (dsBG.length) { veDsBG(timBG); $('#tim-bg').oninput = e => { timBG = e.target.value; veDsBG(timBG); }; }
@@ -419,6 +419,106 @@ async function hopThongTin() {
   });
   $('#chon-kh').onchange = e => { const x = kh[e.target.value]; if (x) for (const t of ['ten', 'dai_dien', 'dia_chi', 'email', 'sdt', 'mst']) $('form', hop)['k_' + t].value = x[t]; };
 }
+/* ---------- Đọc sơ đồ một sợi (PDF) ---------- */
+let pdfjs = null;
+async function moPdf(tep) {
+  pdfjs ??= await import('/pdfjs/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
+  try { return await pdfjs.getDocument({ data: new Uint8Array(await tep.arrayBuffer()), verbosity: 0, isEvalSupported: false }).promise; }
+  catch (x) { throw Error(x?.name === 'PasswordException' ? 'Tệp PDF này có mật khẩu, hãy bỏ mật khẩu rồi chọn lại' : 'Không mở được tệp PDF này'); }
+}
+function hopSoDo() {
+  moHop({
+    tieu_de: 'Đọc sơ đồ một sợi', nut: 'Đọc bản vẽ',
+    than: `<label class="o">Tệp PDF xuất từ phần mềm vẽ (AutoCAD, Revit...)<input type="file" name="tep" accept=".pdf,application/pdf" required></label>
+      <p class="mo nh">Bản vẽ được đọc ngay trên máy này, không gửi đi đâu. Tệp DWG thì in ra PDF trước. Ảnh chụp và bản quét không đọc được.</p>`,
+    async luu(f) {
+      const tep = f.tep.files[0]; if (!tep) throw Error('Hãy chọn tệp PDF');
+      const nut = $('button[type=submit]', hop), pdf = await moPdf(tep), trang = [];
+      for (let i = 1; i <= pdf.numPages; i++) {
+        if (!hop.open || !nut.isConnected) { pdf.destroy(); return false; }
+        nut.textContent = `Đang đọc trang ${i}/${pdf.numPages}`;
+        const p = await pdf.getPage(i);
+        trang.push({ trang: i, ...await chuTrangPdf(p, pdfjs.OPS, pdfjs.Util.transform) }); p.cleanup();
+      }
+      nut.textContent = 'Đọc bản vẽ';
+      const tu = SoDo.doc(trang);
+      if (!tu.length) { pdf.destroy(); throw Error(trang.some(t => t.chu.length > 20) ? 'Đọc được chữ nhưng không thấy thiết bị nào ghi kiểu MCCB, 3P, 100A. Tệp này có đúng là sơ đồ một sợi không?' : 'Tệp này không có chữ đọc được: có thể là ảnh quét, hoặc chữ đã bị đổi thành nét vẽ. Hãy xin bản PDF in thẳng từ phần mềm vẽ.'); }
+      xemSoDo(tep.name, pdf, tu, trang.filter(t => !tu.some(x => x.trang === t.trang)).map(t => t.trang));
+      return false;
+    }
+  });
+}
+/** Đối chiếu trước khi tạo báo giá: danh sách tủ bên trái, bản vẽ có khoanh các thiết bị đã đọc bên phải. */
+function xemSoDo(ten, pdf, tu, trangTrong) {
+  tu.forEach(t => { t.lay = !t.hienCo; });
+  const cat = t => t.muc.reduce((a, m) => a + m.sl, 0), canh = t => t.muc.filter(m => m.nhac).length + (t.tuongTu ? 0 : t.sot.length);
+  moHop({
+    tieu_de: 'Đối chiếu với bản vẽ', phu: ten, nut: 'Tạo báo giá', rong: true,
+    than: `<div class="sd"><div class="sd-tu" id="sd-tu">${tu.map((t, i) => `<div class="sd-1" data-i="${i}"><div class="sd-dau"><input type="checkbox" data-lay ${t.lay ? 'checked' : ''} aria-label="Lấy tủ ${esc(t.ten)}"><input data-ten value="${esc(t.ten)}" aria-label="Tên tủ"><span class="mo nh">Trang ${t.trang}</span></div>
+      ${t.hienCo ? '<p class="nhac">Bản vẽ ghi là tủ hiện có, nên mặc định không lấy.</p>' : ''}${t.khongTen ? '<p class="nhac">Không thấy tên tủ trên bản vẽ, hãy sửa lại tên.</p>' : ''}${t.tuongTu ? `<p class="nhac">Bản vẽ ghi tương tự ${esc(t.tuongTu)}, nên chép theo tủ đó.</p>` : ''}
+      <ul>${t.muc.map((m, j) => `<li data-j="${j}" class="${m.nhac ? 'co-nhac' : ''}"><span>${esc(m.mo_ta)}${m.nhac ? `<br><small>${esc(m.nhac)}</small>` : ''}</span><b>${m.sl}</b></li>`).join('')}</ul>
+      ${t.sot.length && !t.tuongTu ? `<p class="nhac">Chữ chưa biết thuộc thiết bị nào: ${t.sot.map(c => esc(c.chu)).join(', ')}</p>` : ''}</div>`).join('')}
+      ${trangTrong.length ? `<p class="mo nh" style="padding:10px 12px">Không thấy thiết bị ở trang ${trangTrong.join(', ')}.</p>` : ''}</div>
+      <div class="sd-ve"><div class="sd-thanh"><b id="sd-ten"></b><span class="mo nh">Khung xanh là thiết bị đã đọc. Ký hiệu vẽ bằng nét, không có chữ, thì máy không thấy.</span><button type="button" data-zoom="-1" aria-label="Thu nhỏ">−</button><button type="button" data-zoom="1" aria-label="Phóng to">+</button></div><div class="sd-khung" id="sd-khung"><canvas id="sd-hinh"></canvas></div></div></div>`,
+    trai: `<label class="tick"><input type="checkbox" id="sd-them" checked>Thêm sẵn các mục vỏ tủ, thanh cái, phụ kiện, nhân công</label>`,
+    async luu() {
+      const lay = tu.filter(t => t.lay);
+      if (!lay.length) throw Error('Hãy chọn ít nhất một tủ');
+      const them1 = $('#sd-them').checked, dv = m => ['ct'].includes(m.kieu) ? 'quả' : 'cái';
+      const dong = t => {
+        const d = (mo_ta, so_luong, don_vi, nhac = '') => ({ mo_ta, so_luong, don_vi, nhac }), n = mo_ta => ({ la_nhom: true, mo_ta }), ra = [];
+        if (them1) ra.push(n('Vỏ tủ'), d('Vỏ tủ điện', 1, 'cái', 'Bản vẽ không ghi kích thước vỏ'));
+        for (const [p, ten] of [['vao', 'Đầu vào'], ['ra', 'Đầu ra']]) { const m = t.muc.filter(x => x.phia === p); if (m.length) ra.push(n(ten), ...m.map(x => d(x.mo_ta, x.sl, dv(x), x.nhac))); }
+        if (them1) ra.push(n('Thanh cái, nhân công và phụ kiện'), d(t.busbar ? `Thanh cái đồng ${t.busbar}A` : 'Thanh cái', 1, 'lô'), d('Cáp và phụ kiện lắp đặt', 1, 'lô'), d('Nhân công lắp ráp tại xưởng', 1, 'lô'));
+        return ra;
+      };
+      const r = await them('bao-gia/tu-so-do', { tep: ten, tu: lay.map(t => ({ ten: t.ten, dong: dong(t) })) });
+      pdf.destroy(); location.hash = '#/bao-gia/' + r.id;
+      bao(`Đã tạo báo giá ${lay.length} tủ từ bản vẽ`);
+    }
+  });
+  hop.classList.add('so-do');
+  const goc = $('#sd-tu'), khungVe = $('#sd-khung');
+  let dang = -1, muc = -1, to = 1, lan = 0, viec = null;
+  const tong = () => { const l = tu.filter(t => t.lay); $('button[type=submit]', hop).textContent = `Tạo báo giá ${l.length} tủ`; $('.hd p', hop).textContent = `${ten} · chọn ${l.length}/${tu.length} tủ, ${l.reduce((a, t) => a + cat(t), 0)} thiết bị${l.some(canh) ? `, ${l.reduce((a, t) => a + canh(t), 0)} chỗ cần xem` : ''}`; };
+  async function ve(cuonToi) {
+    const t = tu[dang], n = ++lan; if (!t) return;
+    $('#sd-ten').textContent = `Trang ${t.trang}`;
+    const p = await pdf.getPage(t.trang); if (n !== lan || !khungVe.isConnected) return;
+    // Bản vẽ xoay ngang thì xoay lại cho chữ đứng thẳng.
+    const goc0 = p.getViewport({ scale: 1 }), xoay = (p.rotate - Math.round((t.goc || 0) / 90) * 90 + 720) % 360, v1 = p.getViewport({ scale: 1, rotation: xoay });
+    const tl = khungVe.clientWidth / v1.width * to, dpr = Math.min(devicePixelRatio || 1, 2), v = p.getViewport({ scale: tl * dpr, rotation: xoay });
+    const nhap = document.createElement('canvas'); nhap.width = v.width; nhap.height = v.height;
+    viec?.cancel(); viec = p.render({ canvasContext: nhap.getContext('2d'), viewport: v });
+    try { await viec.promise; } catch { return; }
+    if (n !== lan || !khungVe.isConnected) return;
+    const c = $('#sd-hinh'), x = c.getContext('2d'); c.width = v.width; c.height = v.height; c.style.width = v.width / dpr + 'px'; c.style.height = v.height / dpr + 'px';
+    x.drawImage(nhap, 0, 0);
+    const doi = q => v.convertToViewportPoint(...goc0.convertToPdfPoint(...q)), dau = [];
+    const khung = (o, mau, nen, day) => { x.strokeStyle = mau; x.fillStyle = nen; x.lineWidth = day * dpr; for (const g of o) { const d = g.map(doi), a = Math.min(...d.map(z => z[0])) - 2 * dpr, b = Math.min(...d.map(z => z[1])) - dpr, w = Math.max(...d.map(z => z[0])) - a + 2 * dpr, h = Math.max(...d.map(z => z[1])) - b + dpr; x.fillRect(a, b, w, h); x.strokeRect(a, b, w, h); dau.push([a, b, w, h]); } };
+    t.muc.forEach((m, j) => { if (j !== muc) khung(m.o, m.nhac ? '#b7791f' : '#2f4fd0', m.nhac ? '#f6c34455' : '#3b5bdb22', 1); });
+    khung(t.sot.map(s => s.o), '#c0272d', '#e0393933', 2);
+    if (t.muc[muc]) { dau.length = 0; khung(t.muc[muc].o, '#c2410c', '#fb923c66', 2); }
+    if (cuonToi && dau.length) { const a = Math.min(...dau.map(z => z[0])) / dpr, b = Math.min(...dau.map(z => z[1])) / dpr; khungVe.scrollTo({ left: Math.max(0, a - 60), top: Math.max(0, b - 80) }); }
+  }
+  const chon = (i, j) => {
+    dang = i; muc = j;
+    for (const d of goc.querySelectorAll('.sd-1')) { const la = Number(d.dataset.i) === i; d.classList.toggle('chon', la); for (const l of d.querySelectorAll('li')) l.classList.toggle('chon', la && Number(l.dataset.j) === j); }
+    ve(true);
+  };
+  goc.onclick = e => {
+    const d = e.target.closest('.sd-1'); if (!d || e.target.matches('[data-lay]')) return;
+    const l = e.target.closest('li'), i = Number(d.dataset.i), j = l ? Number(l.dataset.j) : -1;
+    if (i !== dang || j !== muc) chon(i, j);
+  };
+  goc.onchange = e => { const t = tu[e.target.closest('.sd-1')?.dataset.i]; if (!t) return; if (e.target.matches('[data-lay]')) t.lay = e.target.checked; else if (e.target.matches('[data-ten]')) { if (e.target.value.trim()) t.ten = e.target.value.trim(); else e.target.value = t.ten; } tong(); };
+  goc.onkeydown = e => { if (e.key === 'Enter' && e.target.matches('[data-ten]')) { e.preventDefault(); e.target.blur(); } };
+  $('.sd-thanh').onclick = e => { const z = e.target.dataset.zoom; if (!z) return; to = Math.min(5, Math.max(1, to * (z > 0 ? 1.35 : 1 / 1.35))); ve(); };
+  hop.addEventListener('close', () => { lan++; hop.classList.remove('so-do'); pdf.destroy(); }, { once: true });
+  tong(); chon(Math.max(0, tu.findIndex(t => t.lay)), -1);
+}
+
 function hopXuat() {
   moHop({
     tieu_de: 'Xuất báo giá ra Excel', nut: '',
@@ -647,7 +747,7 @@ const chuyen = (loai, id, len) => them(`${loai}/${id}/chuyen`, { len }).then(nha
 const HD = {
   'cn-cai': hopCapNhat,
   'cn-kiem': async (_, n) => { n.disabled = true; try { (await kiemBanMoi()) ? hopCapNhat() : bao('Phần mềm đang là bản mới nhất'); } finally { n.disabled = false; } },
-  'bg-nhap': hopNhapBieu,
+  'bg-nhap': hopNhapBieu, 'bg-so-do': hopSoDo,
   'bg-moi': async () => { location.hash = '#/bao-gia/' + (await them('bao-gia')).id; },
   'bg-chep': async id => { location.hash = '#/bao-gia/' + (await them(`bao-gia/${id}/chep`)).id; bao('Đã nhân bản báo giá'); },
   'bg-xoa': id => { const b = dsBG.find(x => x.id === id); hoi('Xóa báo giá?', `Báo giá ${b.so} cùng ${b.so_tu} tủ sẽ bị xóa hẳn, không khôi phục được.`, 'Xóa báo giá', async () => { await xoa('bao-gia/' + id); await trangBaoGia(); bao('Đã xóa báo giá'); }); },

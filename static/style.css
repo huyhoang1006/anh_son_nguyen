@@ -214,3 +214,25 @@ tr.nhanh-gy td{background:#f7f9ff!important;color:var(--muc2);font-size:12.5px;p
 .tu-dien{display:flex;gap:10px;align-items:center;margin-top:-4px}
 .tu-dien button{color:var(--xanh);font-weight:600;white-space:nowrap}
 .tu-dien .sai{color:#a11d22}.tu-dien .dung{color:var(--luc)}.tu-dien .canh-chu{color:#7a4d00}
+
+dialog.so-do{width:calc(100vw - 32px);height:calc(100vh - 32px);max-height:none}
+dialog.so-do form{height:100%;display:flex;flex-direction:column}
+dialog.so-do .bd{flex:1;min-height:0;display:flex;flex-direction:column;padding:0;overflow:hidden}
+dialog.so-do .bd>.loi{margin:10px 20px}
+.sd{flex:1;min-height:0;display:grid;grid-template-columns:minmax(290px,370px) minmax(0,1fr)}
+.sd-tu{overflow:auto;border-right:1px solid var(--vien)}
+.sd-1{border-bottom:1px solid var(--vien);padding:8px 12px 10px;cursor:pointer}
+.sd-1.chon{background:var(--xanh-nhat);box-shadow:inset 3px 0 var(--xanh)}
+.sd-dau{display:flex;gap:8px;align-items:center;white-space:nowrap}
+.sd-dau input[data-ten]{flex:1;min-width:0;font-weight:650;border-color:transparent;background:transparent;padding:3px 6px}
+.sd-dau input[data-ten]:hover,.sd-dau input[data-ten]:focus{border-color:var(--vien);background:#fff}
+.sd-1 ul{list-style:none;margin:4px 0 0;padding:0 0 0 24px;font-size:13px}
+.sd-1:not(.chon) ul{display:none}
+.sd-1 li{display:flex;gap:10px;justify-content:space-between;padding:3px 6px;border-radius:4px}
+.sd-1 li:hover{background:#fff}.sd-1 li.chon{background:#fff;box-shadow:inset 0 0 0 1.5px #c2410c}
+.sd-1 li.co-nhac{color:#7a4d00}.sd-1 .nhac{margin:2px 0 2px 30px;font-size:12.5px;color:#7a4d00}
+.sd-ve{display:flex;flex-direction:column;min-width:0;min-height:0}
+.sd-thanh{display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--vien)}
+.sd-thanh span{flex:1}.sd-thanh button{width:32px;padding:3px 0}
+.sd-khung{flex:1;overflow:auto;background:#e9ebf2}.sd-khung canvas{display:block}
+@media(max-width:820px){.sd{grid-template-columns:1fr;grid-template-rows:45% 55%}.sd-tu{border-right:0;border-bottom:1px solid var(--vien)}}

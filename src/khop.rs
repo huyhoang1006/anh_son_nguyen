@@ -653,7 +653,12 @@ impl Kho {
             }
             Loai::BienDong => {
                 let ts = y.ty_so?;
-                (xep(self.loc(y, |t| t.loai == Loai::BienDong && t.dong == ts)), format!("tỷ số {}/5A", so_dep(ts)))
+                // Không có đúng tỷ số thì lấy mức kế trên, vì biến dòng phải chịu được dòng của tủ.
+                let mut ds = self.loc(y, |t| t.loai == Loai::BienDong && t.dong >= ts && t.dong <= ts * 1.3);
+                let gan = ds.iter().map(|p| p.t.dong).min_by(f64::total_cmp)?;
+                ds.retain(|p| p.t.dong == gan);
+                if gan > ts { cb.push(format!("Không có biến dòng {}/5A, lấy mức kế trên {}/5A", so_dep(ts), so_dep(gan))) }
+                (xep(ds), format!("tỷ số {}/5A", so_dep(gan)))
             }
             Loai::DenBao => {
                 let v = y.volt.unwrap_or(220.0);
