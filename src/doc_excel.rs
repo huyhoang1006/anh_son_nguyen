@@ -5,7 +5,7 @@ use calamine::{Data, Range, Reader, SheetVisible};
 use std::io::Cursor;
 
 pub struct MaHang { pub nhom: String, pub sku: String, pub ma: String, pub gia: f64 }
-pub struct ThongSo { pub sku: String, pub ma: String, pub icu: Option<f64>, pub quy_cach: String }
+pub struct ThongSo { pub nhom: String, pub sku: String, pub ma: String, pub icu: Option<f64>, pub quy_cach: String }
 pub enum TepGia { BangGia(Vec<MaHang>), ThongSo(Vec<ThongSo>) }
 
 #[derive(Debug, Default, Clone)]
@@ -119,7 +119,7 @@ pub fn doc_tep_gia(b: Vec<u8>) -> Result<TepGia, String> {
                         if v.is_empty() || v == "N/A" { return None }
                         Some(if t == "description" { v } else { format!("{}: {v}", chu(r.rows().nth(hd).unwrap().get(i)).split_whitespace().collect::<Vec<_>>().join(" ")) })
                     }).collect::<Vec<_>>().join("; ");
-                ts.push(ThongSo { sku, ma, icu: c_icu.and_then(|c| so(d.get(c))), quy_cach: qc });
+                ts.push(ThongSo { nhom: c_nhom.map(|c| chu(d.get(c))).unwrap_or_default(), sku, ma, icu: c_icu.and_then(|c| so(d.get(c))), quy_cach: qc });
             }
         }
     }

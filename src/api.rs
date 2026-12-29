@@ -2,7 +2,6 @@
 
 use crate::cap_nhat;
 use crate::csdl;
-use crate::cua_so;
 use crate::doc_excel::{self, TepGia};
 use crate::khop::{self, Kho};
 use crate::tep;
@@ -19,7 +18,7 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 pub struct App {
@@ -27,8 +26,6 @@ pub struct App {
     pub kho: RwLock<Arc<Kho>>,
     pub tat: tokio::sync::Notify,
     pub lan_cuoi: AtomicI64,
-    /// Mã tiến trình của cửa sổ trình duyệt, 0 là không có.
-    pub cua_so: AtomicU32,
     pub dl: std::path::PathBuf,
 }
 type S = State<Arc<App>>;
@@ -107,19 +104,21 @@ async fn vt_ds(State(a): S, Query(t): Query<Tim>) -> Json<Value> {
     let k = a.kho();
     let loc: HashMap<String, String> = serde_json::from_str(&t.loc).unwrap_or_default();
     let dat = |p: &khop::SanPham, tru: &str| loc.iter().all(|(c, v)| c == tru || thong_so::lay(&p.ts, c) == Some(v));
-    let trong_nhom = |p: &khop::SanPham| t.nhom.is_empty() || p.nhom == t.nhom;
+    let trong_nhom = |p: &khop::SanPham| t.nhom.is_empty() || p.trang == t.nhom;
     let trong_dong = |p: &khop::SanPham| t.dong.is_empty() || p.dong_sp == t.dong;
 
     let theo_chu = k.tim(&t.q, "");
-    let mut nhom: BTreeMap<&str, usize> = Default::default();
+    // Mọi trang luôn có mặt, trang không khớp chữ đang tìm mang số 0 để người dùng vẫn chuyển sang được.
+    let mut nhom: BTreeMap<&str, usize> = k.sp.iter().map(|p| (p.trang.as_str(), 0)).collect();
     let mut dong: BTreeMap<&str, usize> = Default::default();
     for p in &theo_chu {
-        *nhom.entry(&p.nhom).or_default() += 1;
+        *nhom.entry(&p.trang).or_default() += 1;
         if !t.nhom.is_empty() && trong_nhom(p) { *dong.entry(&p.dong_sp).or_default() += 1 }
     }
-    // Nhóm không khớp chữ đang tìm vẫn có mặt với số 0, để người dùng chuyển sang được.
-    for p in &k.sp { nhom.entry(&p.nhom).or_default(); }
     if !t.dong.is_empty() { dong.entry(&t.dong).or_default(); }
+    let mut nhom: Vec<(&str, usize)> = nhom.into_iter().collect();
+    nhom.sort_by_key(|x| (thong_so::thu_tu_trang(x.0), x.0.to_lowercase()));
+    let nhom: Vec<Value> = nhom.into_iter().map(|(n, so)| json!([n, so, thong_so::la_trang_chint(n)])).collect();
 
     // Cột phụ thuộc nhóm và dòng sản phẩm, không phụ thuộc chữ đang gõ, để bảng không nhảy cột khi gõ.
     let cot: BTreeSet<&str> = if t.nhom.is_empty() { thong_so::COT_CHUNG.into() } else {
@@ -153,7 +152,7 @@ async fn vt_ds(State(a): S, Query(t): Query<Tim>) -> Json<Value> {
 }
 fn hang_json(p: &khop::SanPham, tep: Option<&Vec<Value>>) -> Value {
     let ts: serde_json::Map<String, Value> = p.ts.iter().map(|(c, v)| (c.clone(), json!(v))).collect();
-    json!({"id":p.id,"nhom":p.nhom,"dong_sp":p.dong_sp,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"ts":ts,"tep":tep.cloned().unwrap_or_default()})
+    json!({"id":p.id,"nhom":p.nhom,"dong_sp":p.dong_sp,"trang":p.trang,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"ts":ts,"tep":tep.cloned().unwrap_or_default()})
 }
 
 #[derive(Deserialize)]
@@ -236,7 +235,11 @@ async fn vt_nhap(State(a): S, m: Multipart) -> Kq {
             let hs = doc_excel::doc_so(&lay("he_so")).filter(|x| *x > 0.0).ok_or_else(|| sai("Hệ số giá phải lớn hơn 0"))?;
             csdl::nhap_bang_gia(&mut c, &ds, &hang, hs, lay("xoa_thieu") == "1", ghi)?
         }
-        TepGia::ThongSo(ds) => csdl::nhap_thong_so(&mut c, &ds, ghi)?,
+        TepGia::ThongSo(ds) => {
+            let hang = lay("hang");
+            bat_buoc(&hang, "hãng sản xuất")?;
+            csdl::nhap_thong_so(&mut c, &ds, &hang, ghi)?
+        },
     };
     tk.anh = tep::gan_anh(&mut c, &a.dl, &anh, ghi).map_err(sai)?;
     tk.anh_bo = anh_bo;
@@ -654,7 +657,7 @@ async fn goi_y(State(a): S, Query(m): Query<MoTa>) -> Json<Value> {
     let bo = moc.map(|p| {
         let loc: serde_json::Map<String, Value> = [thong_so::CUC, thong_so::DONG, "Setting Current (A)", "Measurement Range"].iter()
             .filter_map(|c| Some((c.to_string(), json!(thong_so::lay(&p.ts, c)?)))).collect();
-        json!({ "nhom": p.nhom, "loc": loc })
+        json!({ "nhom": p.trang, "loc": loc })
     });
     Json(json!({ "ds": ds, "bo": bo }))
 }
@@ -705,27 +708,17 @@ async fn cn_xem() -> Kq {
     Ok(Json(json!({ "ban_nay": cap_nhat::BAN_NAY, "ban_moi": m })))
 }
 async fn cn_cai(State(a): S) -> Kq {
-    let b = a.clone();
     let m = cho_xong(move || {
         let m = cap_nhat::kiem_tra()?.ok_or("Phần mềm đang là bản mới nhất")?;
-        let p = cap_nhat::tai_bo_cai(&m, &b.dl)?;
+        let p = cap_nhat::tai_bo_cai(&m, &a.dl)?;
         // Chép dữ liệu ra một tệp riêng trước khi thay phần mềm.
-        let sao = b.dl.join("du_lieu_truoc_cap_nhat.db");
+        let sao = a.dl.join("du_lieu_truoc_cap_nhat.db");
         let _ = std::fs::remove_file(&sao);
-        b.db().execute("VACUUM INTO ?", [sao.to_string_lossy()]).map_err(|e| format!("Không sao lưu được dữ liệu nên chưa cập nhật: {e}"))?;
+        a.db().execute("VACUUM INTO ?", [sao.to_string_lossy()]).map_err(|e| format!("Không sao lưu được dữ liệu nên chưa cập nhật: {e}"))?;
         cap_nhat::chay_bo_cai(&p)?;
         Ok(m)
     }).await?;
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        cua_so::dong(&a);
-    });
     Ok(Json(json!({ "phien_ban": m.phien_ban })))
-}
-
-async fn thoat(State(a): S) -> Json<Value> {
-    a.tat.notify_one();
-    Json(json!({ "ok": true }))
 }
 
 /// Chỉ nhận yêu cầu từ chính cửa sổ phần mềm, để trang web khác mở trong trình duyệt không gọi được vào đây.
@@ -776,7 +769,6 @@ pub fn duong_dan(a: Arc<App>) -> Router {
         .route("/api/cai-dat", get(cd_xem).put(cd_sua))
         .route("/api/hinh/{ten}", get(hinh_xem).post(hinh_sua).delete(hinh_xoa))
         .route("/api/cap-nhat", get(cn_xem).post(cn_cai))
-        .route("/api/thoat", post(thoat))
         .layer(DefaultBodyLimit::max(60 * 1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(a.clone(), chan_ngoai))
         .with_state(a)

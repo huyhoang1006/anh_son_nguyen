@@ -101,7 +101,7 @@ pub fn tai_kho(c: &Connection) -> Result<Kho> {
                 id: r.get(0)?, don_vi: r.get(5)?, gia: r.get(6)?,
                 t: khop::phan_tich_ma(&ma, &qc, r.get(8)?, &icu_ho),
                 tim: khop::bo_dau(&format!("{ma} {sku} {nhom} {hang} {qc}")),
-                nhom, sku, ma, hang, quy_cach: qc, ts: vec![], dong_sp: String::new(),
+                nhom, sku, ma, hang, quy_cach: qc, ts: vec![], dong_sp: String::new(), trang: String::new(),
             })
         })?.collect::<Result<Vec<_>>>()?;
     let mut nho = HashMap::new();
@@ -160,7 +160,8 @@ pub fn nhap_bang_gia(c: &mut Connection, ds: &[doc_excel::MaHang], hang: &str, h
             }
         }
     }
-    for (ma, (id, _)) in cu.iter().filter(|(k, _)| !da_gap.contains(*k)) {
+    // Mã chưa có giá vốn không nằm trong bảng giá nào nên không tính là vắng mặt.
+    for (ma, (id, _)) in cu.iter().filter(|(k, v)| v.1 > 0 && !da_gap.contains(*k)) {
         let _ = ma;
         tk.vang_mat += 1;
         if xoa_thieu {
@@ -172,11 +173,27 @@ pub fn nhap_bang_gia(c: &mut Connection, ds: &[doc_excel::MaHang], hang: &str, h
     Ok(tk)
 }
 
+/// Thêm các dòng sản phẩm mà bảng giá hoàn toàn không có (ví dụ ACB đời NA8) với giá 0, tức là chưa có giá.
+/// Dòng đã có trong bảng giá thì không thêm mã lẻ, vì phần lớn chỉ là cách viết khác của mã đã có.
+pub fn them_dong_chua_gia(c: &Connection, ds: &[doc_excel::ThongSo], hang: &str) -> Result<usize> {
+    let co: std::collections::HashSet<String> = c.prepare("SELECT ma,nhom FROM vat_tu WHERE gia>0")?
+        .query_map([], |r| Ok(crate::thong_so::dong_san_pham(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?)))?.collect::<Result<_>>()?;
+    let mut n = 0;
+    // Bảng giá còn trống thì chưa biết dòng nào thiếu.
+    if co.is_empty() { return Ok(0) }
+    let sku: std::collections::HashSet<String> = c.prepare("SELECT DISTINCT sku FROM vat_tu WHERE sku<>'' AND gia>0")?.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+    for t in ds.iter().filter(|t| !t.nhom.is_empty() && !sku.contains(&t.sku) && !co.contains(&crate::thong_so::dong_san_pham(&t.ma, &t.nhom))) {
+        n += c.execute("INSERT OR IGNORE INTO vat_tu(nhom,sku,ma,hang,gia,quy_cach,icu) VALUES(?,?,?,?,0,?,?)", params![t.nhom, t.sku, t.ma, hang, t.quy_cach, t.icu])?;
+    }
+    Ok(n)
+}
+
 /// Nhập bảng thông số kỹ thuật (không có giá): bổ sung quy cách và khả năng cắt cho mã đã có.
-pub fn nhap_thong_so(c: &mut Connection, ds: &[doc_excel::ThongSo], ghi: bool) -> Result<ThongKeNhap> {
+pub fn nhap_thong_so(c: &mut Connection, ds: &[doc_excel::ThongSo], hang: &str, ghi: bool) -> Result<ThongKeNhap> {
     let mut tk = ThongKeNhap { loai: "thong_so".into(), tong: ds.len(), ..Default::default() };
     let mut ho: HashMap<String, f64> = HashMap::new();
     let tx = c.transaction()?;
+    tk.them = them_dong_chua_gia(&tx, ds, hang)?;
     {
         // Khớp theo mã trước; chỉ dùng SKU khi không có mã, vì bảng thông số có chỗ ghi trùng SKU.
         let mut st = tx.prepare("UPDATE vat_tu SET quy_cach=?1, icu=COALESCE(?2,icu) WHERE ma=?3")?;
@@ -213,6 +230,22 @@ pub fn nap_anh_lan_dau(c: &mut Connection, goc: &Path, dl: &Path) -> std::result
     Ok(())
 }
 
+/// Máy đã dùng từ bản cũ: bổ sung một lần các dòng sản phẩm chưa có giá.
+pub fn nap_dong_chua_gia_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Result<(), String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    let da: Option<String> = c.query_row("SELECT gia_tri FROM cai_dat WHERE khoa='_da_nap_chua_gia'", [], |r| r.get(0)).optional().map_err(e)?;
+    let (None, Ok(b)) = (da, std::fs::read(goc.join("thong_so.xlsx"))) else { return Ok(()) };
+    if let doc_excel::TepGia::ThongSo(ds) = doc_excel::doc_tep_gia(b)? {
+        // Dùng đúng tên hãng đang có, để khi nhập giá mới thì giá điền vào chính các mã này.
+        let hang: Option<String> = c.query_row("SELECT hang FROM vat_tu GROUP BY hang ORDER BY count(*) DESC LIMIT 1", [], |r| r.get(0)).optional().map_err(e)?;
+        let tx = c.transaction().map_err(e)?;
+        them_dong_chua_gia(&tx, &ds, &hang.unwrap_or_default()).map_err(e)?;
+        tx.commit().map_err(e)?;
+    }
+    c.execute("INSERT OR REPLACE INTO cai_dat VALUES('_da_nap_chua_gia','1')", []).map_err(e)?;
+    Ok(())
+}
+
 /// Lần chạy đầu: nạp dữ liệu trong thư mục du_lieu_goc đặt cạnh tệp chạy.
 pub fn nap_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Result<(), String> {
     let da: Option<String> = c.query_row("SELECT gia_tri FROM cai_dat WHERE khoa='_da_nap'", [], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
@@ -230,7 +263,7 @@ pub fn nap_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Result<(), St
     }
     if let Some(b) = doc("thong_so.xlsx") {
         if let doc_excel::TepGia::ThongSo(ds) = doc_excel::doc_tep_gia(b)? {
-            nhap_thong_so(c, &ds, true).map_err(e)?;
+            nhap_thong_so(c, &ds, cd["hang_bang_gia"].as_str().unwrap_or("Chint"), true).map_err(e)?;
         }
     }
     for t in ["qr", "dau_ky", "dau_trang"] {
@@ -248,6 +281,6 @@ pub fn nap_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Result<(), St
             }
         }
     }
-    c.execute("INSERT OR REPLACE INTO cai_dat VALUES('_da_nap','1')", []).map_err(e)?;
+    c.execute("INSERT OR REPLACE INTO cai_dat VALUES('_da_nap','1'),('_da_nap_chua_gia','1')", []).map_err(e)?;
     Ok(())
 }

@@ -157,11 +157,44 @@ pub fn dong_san_pham(ma: &str, nhom: &str) -> String {
     let Some(x) = DONG_SP.find(&ma) else { return "Khác".into() };
     let x = x.as_str().to_uppercase();
     // Phụ kiện có quá nhiều số hiệu, chỉ lấy phần chữ: SHT21, SHT22 -> SHT.
-    if nhom.to_lowercase().contains("accessory") && !x.starts_with("NX") {
+    if nhom.to_lowercase().contains("accessory") && !x.starts_with("NX") && !x.starts_with("NA8") {
         let chu: String = x.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
         if !chu.is_empty() { return chu }
     }
     x
+}
+
+/// Thứ tự các trang như trong tệp của Chint. Các nhóm khác xếp sau, theo bảng chữ cái.
+const CAC_TRANG: [&str; 30] = [
+    "NXA ACB", "NA8 ACB", "NXM MCCB", "NXMS MCCB", "NXMLE ELCB", "NM8N MCCB", "MCB", "RCCB", "RCBO", "AFDD", "SPD", "NCH8 CONTACTOR", "NXC CONTACTOR",
+    "NXCC CAPACITOR CONTACTOR", "NC8 CONTACTOR", "THERMAL OVERLOAD", "ATS", "Capacitor Bank", "Motor Starter", "Soft Starter", "Consumer Unit",
+    "NVF2L VFD", "NVF5 VFD", "NVF2G-S VFD", "NVF7 VFD", "NDK Transformer", "Current Transformer", "Relay & Timer", "Meter", "Limit switch",
+];
+pub fn thu_tu_trang(t: &str) -> usize {
+    CAC_TRANG.iter().position(|x| *x == t).unwrap_or(CAC_TRANG.len())
+}
+pub fn la_trang_chint(t: &str) -> bool {
+    CAC_TRANG.contains(&t)
+}
+
+/// Mã hàng thuộc trang nào. Tệp giá chỉ ghi nhóm rộng (MCCB, Contactor...), nên phải xét thêm dòng sản phẩm.
+pub fn trang(nhom: &str, dong: &str) -> String {
+    match (nhom.to_lowercase().as_str(), dong) {
+        ("acb" | "acb accessory", "NXA") => "NXA ACB", ("acb" | "acb accessory", "NA8") => "NA8 ACB", ("mcb accessory", _) => "MCB",
+        ("mccb", "NXM") => "NXM MCCB", ("mccb", "NXMS") => "NXMS MCCB", ("mccb", "NXMLE") => "NXMLE ELCB", ("mccb", "NM8N" | "NM8NDC") => "NM8N MCCB",
+        ("contactor", "NCH8") => "NCH8 CONTACTOR", ("contactor", "NXCC") => "NXCC CAPACITOR CONTACTOR", ("contactor", "NC8") => "NC8 CONTACTOR",
+        // Phụ kiện AX, MI, F5... nằm chung trang với contactor NXC.
+        ("contactor", "NXC" | "AX" | "MI" | "F4" | "F5" | "NCL7" | "NCL8") => "NXC CONTACTOR",
+        ("contactor", _) => "Contactor khác",
+        ("thermal control relay", _) => "THERMAL OVERLOAD",
+        ("capacitor", _) => "Capacitor Bank", ("starter", _) => "Motor Starter", ("soft starter", _) => "Soft Starter",
+        ("vfd" | "inverter", "NVF2L") => "NVF2L VFD", ("vfd" | "inverter", "NVF5") => "NVF5 VFD", ("vfd" | "inverter", "NVF2G-S") => "NVF2G-S VFD",
+        ("vfd" | "inverter", "NVF7" | "VA7KEY") => "NVF7 VFD",
+        ("transformer", "NDK") => "NDK Transformer", ("transformer", "BH-0.66") => "Current Transformer", ("transformer", "NKY2") => "NKY2 Transformer",
+        ("other relay", _) => "Relay & Timer", ("meter" | "metter" | "portable meter", _) => "Meter", ("travel switch", _) => "Limit switch",
+        ("", _) => "Chưa phân nhóm",
+        _ => nhom,
+    }.to_string()
 }
 
 /// Điền cột thông số cho toàn bộ bảng giá.
@@ -172,6 +205,7 @@ pub fn dien(sp: &mut [SanPham]) {
     for p in sp.iter_mut() {
         if let Some((t, _)) = dem[&p.nhom.to_lowercase()].iter().max_by_key(|x| (*x.1, x.0.as_str())) { p.nhom = t.clone() }
         p.dong_sp = dong_san_pham(&p.ma, &p.nhom);
+        p.trang = trang(&p.nhom, &p.dong_sp);
     }
     // Khả năng cắt theo họ; None là trong họ có nhiều giá trị khác nhau nên không suy ra.
     let mut ho: HashMap<(String, &str), Option<String>> = HashMap::new();
@@ -199,7 +233,7 @@ pub fn dien(sp: &mut [SanPham]) {
         p.ts.sort_by_key(|x| thu_tu(&x.0));
         let them = p.ts.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join(" ");
         p.tim += " ";
-        p.tim += &crate::khop::bo_dau(&them);
+        p.tim += &crate::khop::bo_dau(&format!("{them} {}", p.trang));
     }
 }
 

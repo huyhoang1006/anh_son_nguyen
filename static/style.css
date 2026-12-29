@@ -17,7 +17,6 @@ a{color:var(--xanh)}
 .thanh nav a{color:var(--muc2);text-decoration:none;padding:0 13px;display:flex;align-items:center;white-space:nowrap;border-bottom:3px solid transparent;border-top:3px solid transparent}
 .thanh nav a:hover{color:var(--xanh)}
 .thanh nav a.chon{color:var(--xanh);font-weight:650;border-bottom-color:#cc2229}
-.thoat{border-color:transparent!important;color:var(--muc2)!important}
 main{flex:1;padding:22px 24px 32px;outline:0;min-width:0;width:100%;max-width:1760px;margin:0 auto}
 button,.nut{font:inherit;border:1px solid var(--vien);background:var(--giay);color:var(--muc);padding:6px 12px;border-radius:6px;cursor:pointer;white-space:nowrap;text-decoration:none;display:inline-block}
 button:hover,.nut:hover{border-color:#aeb6cb;background:#f9fafc}
@@ -42,8 +41,7 @@ label.tick input{margin-top:1px}
 .dau h1,.dau .td{margin-right:auto}
 .dau .td{min-width:0}
 .dau .td h1{display:flex;align-items:center;gap:10px}
-.dau .ve{font-size:13px;text-decoration:none;display:inline-block;margin-bottom:2px}
-.dau .ve:hover{text-decoration:underline}
+.dau .ve{color:var(--xanh);font-weight:600;padding:8px 14px;margin-right:6px}
 .dau .td p{color:var(--muc2);margin-top:3px}
 .the{background:var(--giay);border:1px solid var(--vien);border-radius:8px}
 .cuon{overflow-x:auto}
@@ -65,6 +63,15 @@ tbody tr:last-child td{border-bottom:0}
 .loc{display:flex;gap:10px;padding:12px;border-bottom:1px solid var(--vien);flex-wrap:wrap;align-items:center}
 .loc input{flex:1 1 260px}.loc select{flex:0 1 215px}
 .trang{display:flex;gap:10px;align-items:center;justify-content:flex-end;padding:10px 12px;border-top:1px solid var(--vien)}
+
+/* Dải loại hàng, đặt tên như các trang trong tệp của Chint */
+.cac-trang{display:flex;flex-wrap:wrap;gap:5px;margin:-4px 0 14px}
+.cac-trang button{padding:3px 9px;font-size:13px}
+.cac-trang button span{font-size:11.5px;color:var(--muc2);font-variant-numeric:tabular-nums;margin-left:2px}
+.cac-trang button[aria-pressed=true]{background:var(--xanh);border-color:var(--xanh);color:#fff;font-weight:600}
+.cac-trang button[aria-pressed=true] span{color:#d3daf5}
+.cac-trang .khong{opacity:.45}
+.cac-trang i{width:1px;background:#b9c0d2;margin:3px 5px}
 
 /* Bảng giá: mỗi thông số một cột, ô lọc nằm ngay dưới tên cột */
 .bang-gia th,.bang-gia td{text-align:center;vertical-align:middle}

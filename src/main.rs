@@ -52,17 +52,19 @@ async fn chay() -> Result<(), String> {
     let (nghe, cong) = nghe.ok_or("Không mở được cổng nội bộ")?;
 
     let mut c = csdl::mo(&dl.join("du_lieu.db")).map_err(|e| format!("Không mở được cơ sở dữ liệu: {e}"))?;
-    if let Err(e) = csdl::nap_lan_dau(&mut c, &thu_muc_goc()).and_then(|_| csdl::nap_anh_lan_dau(&mut c, &thu_muc_goc(), &dl)) {
+    if let Err(e) = csdl::nap_lan_dau(&mut c, &thu_muc_goc()).and_then(|_| csdl::nap_dong_chua_gia_lan_dau(&mut c, &thu_muc_goc())).and_then(|_| csdl::nap_anh_lan_dau(&mut c, &thu_muc_goc(), &dl)) {
         eprintln!("Nạp dữ liệu ban đầu lỗi: {e}");
         let _ = std::fs::write(dl.join("loi.txt"), &e);
     }
     let _ = tep::don(&c, &dl);
     let kho = csdl::tai_kho(&c).map_err(|e| e.to_string())?;
-    let app = Arc::new(api::App { db: Mutex::new(c), kho: RwLock::new(Arc::new(kho)), tat: Default::default(), lan_cuoi: Default::default(), cua_so: Default::default(), dl: dl.clone() });
+    let app = Arc::new(api::App { db: Mutex::new(c), kho: RwLock::new(Arc::new(kho)), tat: Default::default(), lan_cuoi: Default::default(), dl: dl.clone() });
 
     if std::env::var_os("BAOGIA_KHONG_MO_CUA_SO").is_none() {
         let (a, dl) = (app.clone(), dl.clone());
-        std::thread::spawn(move || cua_so::mo_va_cho(cong, &dl, &a));
+        // Bộ cài thêm tham số này khi mở lại phần mềm sau lúc tự cập nhật.
+        let sau_cap_nhat = std::env::args().any(|x| x == "--sau-cap-nhat");
+        std::thread::spawn(move || cua_so::mo_va_cho(cong, &dl, &a, sau_cap_nhat));
     }
     println!("Đang chạy tại http://127.0.0.1:{cong}");
     let a = app.clone();

@@ -1,6 +1,6 @@
 [package]
 name = "bao_gia_tu_dien"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "Phan mem lap bao gia tu dien"
 

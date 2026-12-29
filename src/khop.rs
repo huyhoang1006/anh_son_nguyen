@@ -46,12 +46,15 @@ pub struct SanPham {
     pub ma: String,
     pub hang: String,
     pub don_vi: String,
+    /// Giá vốn; 0 nghĩa là hãng chưa cho giá, không được dùng để báo giá.
     pub gia: i64,
     pub quy_cach: String,
     /// Thông số đã tách thành từng cột, theo đúng thứ tự hiển thị.
     pub ts: crate::thong_so::Bo,
     /// Dòng sản phẩm đọc từ tên mã, ví dụ NXM, NXMLE, NVF5.
     pub dong_sp: String,
+    /// Tên trang theo tệp của Chint, ví dụ "NXA ACB"; hàng hãng khác thì là tên nhóm.
+    pub trang: String,
     pub tim: String,
     pub t: ThuocTinh,
 }
@@ -349,7 +352,7 @@ impl Kho {
 
     /// Giá của một mã. " + " là bộ gồm nhiều món (cộng giá), " | " là chọn một trong các mã (lấy trung bình).
     pub fn gia_theo_ma(&self, ma: &str) -> Option<(i64, String)> {
-        let mot = |m: &str| self.theo_ma.get(&chuan_ma(m)).map(|&i| (self.sp[i].gia, self.sp[i].hang.clone()));
+        let mot = |m: &str| self.theo_ma.get(&chuan_ma(m)).filter(|&&i| self.sp[i].gia > 0).map(|&i| (self.sp[i].gia, self.sp[i].hang.clone()));
         if ma.trim().is_empty() {
             return None;
         }
@@ -368,7 +371,7 @@ impl Kho {
     }
 
     fn loc(&self, f: impl Fn(&ThuocTinh) -> bool) -> Vec<&SanPham> {
-        self.sp.iter().filter(|p| f(&p.t)).collect()
+        self.sp.iter().filter(|p| p.gia > 0 && f(&p.t)).collect()
     }
 
     /// Thiết bị đóng cắt: cùng số cực, dòng định mức từ mức yêu cầu trở lên, khả năng cắt đủ, rẻ nhất trước.
@@ -522,7 +525,7 @@ impl Kho {
             return KetQua {
                 ma: ma_co_san.into(), hang: String::new(), don_gia: gia_co_san,
                 trang_thai: if gia_co_san.is_some() { "can_kiem" } else { "chua" }.into(),
-                ly_do: if ma_co_san.is_empty() { "Giá lấy từ tệp, không đối chiếu được với bảng giá" } else { "Mã này không có trong bảng giá" }.into(),
+                ly_do: if self.theo_ma.contains_key(&chuan_ma(ma_co_san)) { "Mã này có trong bảng giá nhưng chưa có giá" } else if ma_co_san.is_empty() { "Giá lấy từ tệp, không đối chiếu được với bảng giá" } else { "Mã này không có trong bảng giá" }.into(),
             };
         }
         let y = phan_tich_mo_ta(mo_ta);
@@ -589,7 +592,7 @@ impl Kho {
         }
         if ra.is_empty() && y.loai != Loai::TuLam {
             let tu: Vec<&str> = y.chuoi.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).collect();
-            let mut diem: Vec<(usize, &SanPham)> = self.sp.iter()
+            let mut diem: Vec<(usize, &SanPham)> = self.sp.iter().filter(|p| p.gia > 0)
                 .map(|p| (tu.iter().filter(|w| p.tim.contains(**w)).count(), p))
                 .filter(|x| x.0 >= 2).collect();
             diem.sort_by_key(|x| (std::cmp::Reverse(x.0), x.1.gia));

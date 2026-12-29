@@ -107,3 +107,22 @@ fn anh_thiet_bi() {
     assert_eq!(std::fs::read_dir(crate::tep::thu_muc(&dl)).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(dl);
 }
+
+/// Tên trang phải giống tệp của Chint; NA8 có mặt nhưng chưa có giá và không bao giờ được tự chọn.
+#[test]
+fn chia_trang_nhu_chint() {
+    let Some((_, k)) = kho_that() else { return };
+    let mut dem: std::collections::BTreeMap<(usize, &str), usize> = Default::default();
+    for p in &k.sp { *dem.entry((crate::thong_so::thu_tu_trang(&p.trang), &p.trang)).or_default() += 1 }
+    println!("la: {:?}", k.sp.iter().filter(|p| p.gia == 0 && p.dong_sp != "NA8").map(|p| &p.ma).collect::<Vec<_>>());
+    println!("trang: {:?}", dem.iter().map(|(k, v)| format!("{} {v}", k.1)).collect::<Vec<_>>());
+    let so = |t: &str| k.sp.iter().filter(|p| p.trang == t).count();
+    assert_eq!((so("NXA ACB"), so("NA8 ACB")), (938, 248));
+    for t in ["NXM MCCB", "NXMLE ELCB", "NM8N MCCB", "MCB", "RCCB", "RCBO", "AFDD", "SPD", "NCH8 CONTACTOR", "NXC CONTACTOR", "NXCC CAPACITOR CONTACTOR", "NVF5 VFD", "NDK Transformer", "Current Transformer", "Limit switch"] {
+        assert!(so(t) > 0, "{t}");
+    }
+    let na8 = "NA8-2500H-1000M/3 MO-WD 230VAC";
+    assert_eq!(k.sp.iter().find(|p| p.ma == na8).unwrap().gia, 0);
+    assert_eq!(k.gia_theo_ma(na8), None);
+    assert_eq!(k.tu_dien("ACB 3P 1000A 85kA", na8, None).don_gia, None);
+}

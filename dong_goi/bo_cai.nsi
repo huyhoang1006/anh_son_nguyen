@@ -9,7 +9,7 @@ Unicode true
 !endif
 !define TEN "Báo giá tủ điện"
 !ifndef PB
-  !define PB "1.4.0"
+  !define PB "1.5.0"
 !endif
 !ifndef TEP
   !define TEP "Cai_dat_Bao_gia_tu_dien.exe"
@@ -44,7 +44,7 @@ Function .onInit
 FunctionEnd
 
 Section
-  ; Do phần mềm gọi để tự cập nhật: chờ nó báo xong cho người dùng và đóng cửa sổ.
+  ; Do phần mềm gọi để tự cập nhật: chờ nó báo xong cho người dùng.
   StrCmp $CapNhat 1 0 +2
     Sleep 4000
   ; Bản cũ đang chạy thì tắt trước khi ghi đè. Dữ liệu nằm ở thư mục khác nên không mất.
@@ -79,7 +79,7 @@ Section
   WriteRegDWORD HKCU "${KHOA}" "NoRepair" 1
   ; Cập nhật xong thì mở lại phần mềm.
   StrCmp $CapNhat 1 0 +2
-    Exec '"$INSTDIR\bao_gia_tu_dien.exe"'
+    Exec '"$INSTDIR\bao_gia_tu_dien.exe" --sau-cap-nhat'
 SectionEnd
 
 ; Gỡ phần mềm nhưng giữ lại các báo giá đã lập trong %LOCALAPPDATA%\BaoGiaTuDien.

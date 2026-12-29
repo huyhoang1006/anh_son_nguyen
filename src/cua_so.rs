@@ -40,27 +40,53 @@ pub fn mo(cong: u16, dl: &Path) -> Option<Child> {
     None
 }
 
-/// Đóng cửa sổ do phần mềm mở (dùng khi cập nhật, vì bản mới sẽ tự mở cửa sổ của nó).
-pub fn dong(a: &App) {
-    let id = a.cua_so.load(Ordering::Relaxed);
-    if cfg!(windows) && id != 0 {
-        let _ = Command::new("taskkill").args(["/PID", &id.to_string(), "/T"]).spawn();
-    }
+/// Trình duyệt còn chạy với thư mục riêng của phần mềm hay không.
+/// Edge và Chrome giữ một tệp khóa trong thư mục đó suốt lúc chạy và xóa đi khi thoát, nên cách này
+/// đúng cả khi trình duyệt chuyển cửa sổ sang tiến trình khác.
+fn con_cua_so(dl: &Path) -> bool {
+    let khoa = if cfg!(windows) { "lockfile" } else { "SingletonLock" };
+    !matches!(dl.join("cua_so").join(khoa).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// Mở cửa sổ rồi tắt phần mềm khi người dùng đóng cửa sổ.
-pub fn mo_va_cho(cong: u16, dl: &Path, a: &App) {
-    let luc = Instant::now();
-    let Some(mut c) = mo(cong, dl) else { return };
-    a.cua_so.store(c.id(), Ordering::Relaxed);
-    let _ = c.wait();
-    a.cua_so.store(0, Ordering::Relaxed);
-    // Trình duyệt thoát ngay nghĩa là nó đã giao cửa sổ cho một tiến trình khác: để phần mềm chạy tiếp.
-    if luc.elapsed() < Duration::from_secs(5) {
+/// Ngay sau khi cập nhật: cửa sổ cũ còn mở thì cứ 2 giây nó hỏi bản mới một lần rồi tự tải lại.
+/// Cửa sổ đang thu nhỏ có thể hỏi thưa hơn, nên khi trình duyệt còn chạy thì chờ lâu hơn.
+fn cua_so_cu_con(dl: &Path, a: &App) -> bool {
+    for i in 0..130 {
+        if a.lan_cuoi.load(Ordering::Relaxed) != 0 {
+            return true;
+        }
+        if i >= 6 && !con_cua_so(dl) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
+/// Mở cửa sổ (trừ khi cửa sổ cũ còn đó sau khi cập nhật) rồi tắt phần mềm khi người dùng đóng cửa sổ.
+pub fn mo_va_cho(cong: u16, dl: &Path, a: &App, sau_cap_nhat: bool) {
+    let mut theo_doi_duoc = false;
+    if !(sau_cap_nhat && cua_so_cu_con(dl, a)) {
+        let luc = Instant::now();
+        let Some(mut c) = mo(cong, dl) else { return };
+        let _ = c.wait();
+        // Thoát ngay nghĩa là trình duyệt đã giao cửa sổ cho một tiến trình khác, phải xem thêm tệp khóa.
+        theo_doi_duoc = luc.elapsed() >= Duration::from_secs(5);
+    }
+    for _ in 0..30 {
+        if theo_doi_duoc { break }
+        theo_doi_duoc = con_cua_so(dl);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    // Không biết cửa sổ còn hay không (mở bằng trình duyệt thường) thì để phần mềm chạy tiếp.
+    if !theo_doi_duoc {
         return;
     }
-    std::thread::sleep(Duration::from_secs(2));
-    if chrono::Utc::now().timestamp() - a.lan_cuoi.load(Ordering::Relaxed) >= 2 {
-        a.tat.notify_one();
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if !con_cua_so(dl) && chrono::Utc::now().timestamp() - a.lan_cuoi.load(Ordering::Relaxed) >= 2 {
+            break;
+        }
     }
+    a.tat.notify_one();
 }

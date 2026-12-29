@@ -51,7 +51,7 @@ makensis bo_cai.nsi
 
 ## Nơi lưu dữ liệu
 
-Trong thư mục `%LOCALAPPDATA%\BaoGiaTuDien`: `du_lieu.db` là báo giá, bảng giá, cài đặt; `tep_dinh_kem` là các tệp gắn vào mã hàng. Cài đè bản mới hoặc gỡ phần mềm đều không mất hai mục này. Muốn sao lưu thì thoát phần mềm rồi chép cả hai đi.
+Trong thư mục `%LOCALAPPDATA%\BaoGiaTuDien`: `du_lieu.db` là báo giá, bảng giá, cài đặt; `tep_dinh_kem` là các tệp gắn vào mã hàng. Cài đè bản mới hoặc gỡ phần mềm đều không mất hai mục này. Muốn sao lưu thì đóng cửa sổ phần mềm rồi chép cả hai đi.
 
 ## Mã nguồn
 
