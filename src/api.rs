@@ -5,6 +5,7 @@ use crate::csdl;
 use crate::cua_so;
 use crate::doc_excel::{self, TepGia};
 use crate::khop::{self, Kho};
+use crate::thong_so;
 use crate::tinh;
 use crate::xuat_excel;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
@@ -84,40 +85,86 @@ fn bat_buoc(s: &str, ten: &str) -> Result<(), Loi> {
 
 // ---------- Vật tư (bảng giá) ----------
 #[derive(Deserialize)]
-struct Tim { #[serde(default)] q: String, #[serde(default)] nhom: String, #[serde(default)] trang: usize }
+struct Tim {
+    #[serde(default)] q: String, #[serde(default)] nhom: String, #[serde(default)] trang: usize,
+    /// Bộ lọc theo cột, dạng JSON: {"Pole":"3P"}.
+    #[serde(default)] loc: String,
+}
+
+/// So sánh để xếp giá trị trong bộ lọc: số xếp theo độ lớn, chữ xếp sau.
+fn khoa_xep(v: &str) -> (bool, i64, String) {
+    let n: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    n.parse::<f64>().map_or((true, 0, v.to_string()), |x| (false, (x * 1000.0) as i64, v.to_string()))
+}
 
 async fn vt_ds(State(a): S, Query(t): Query<Tim>) -> Json<Value> {
+    use std::collections::{BTreeMap, HashSet};
     let k = a.kho();
-    let ds = k.tim(&t.q, &t.nhom);
-    let mut nhom: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut nhom: BTreeMap<&str, usize> = Default::default();
     for p in &k.sp { *nhom.entry(&p.nhom).or_default() += 1 }
-    let dong: Vec<Value> = ds.iter().skip(t.trang * 100).take(100)
-        .map(|p| json!({"id":p.id,"nhom":p.nhom,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"quy_cach":p.quy_cach})).collect();
-    Json(json!({ "tong": ds.len(), "dong": dong, "nhom": nhom }))
+    // Chọn một nhóm thì hiện đủ các cột của nhóm đó; xem tất cả thì chỉ hiện các cột chung.
+    let mut gia_tri: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for p in k.sp.iter().filter(|p| t.nhom.is_empty() || p.nhom == t.nhom) {
+        for (c, v) in &p.ts { gia_tri.entry(c).or_default().insert(v); }
+    }
+    let mut cot: Vec<&str> = if t.nhom.is_empty() { thong_so::COT_CHUNG.to_vec() } else { gia_tri.keys().copied().collect() };
+    cot.sort_by_key(|c| (thong_so::thu_tu(c), *c));
+    let cot_loc: Vec<Value> = cot.iter().map(|c| {
+        let mut v: Vec<&str> = gia_tri.get(c).into_iter().flatten().copied().collect();
+        v.sort_by_cached_key(|x| khoa_xep(x));
+        if *c == thong_so::MO_TA || v.len() < 2 || v.len() > 300 { v.clear() }
+        json!({ "ten": c, "loc": v })
+    }).collect();
+    let loc: HashMap<String, String> = serde_json::from_str(&t.loc).unwrap_or_default();
+    let mut ds = k.tim(&t.q, &t.nhom);
+    ds.retain(|p| loc.iter().all(|(c, v)| thong_so::lay(&p.ts, c) == Some(v)));
+    let dong: Vec<Value> = ds.iter().skip(t.trang * 100).take(100).map(|p| {
+        let ts: serde_json::Map<String, Value> = p.ts.iter().map(|(c, v)| (c.clone(), json!(v))).collect();
+        json!({"id":p.id,"nhom":p.nhom,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"ts":ts})
+    }).collect();
+    Json(json!({ "tong": ds.len(), "dong": dong, "nhom": nhom, "cot": cot_loc }))
 }
 
 #[derive(Deserialize)]
-struct VatTu { ma: String, #[serde(default)] nhom: String, #[serde(default)] sku: String, #[serde(default)] hang: String, #[serde(default)] don_vi: String, gia: i64, #[serde(default)] quy_cach: String }
+struct VatTu {
+    ma: String, #[serde(default)] nhom: String, #[serde(default)] sku: String, #[serde(default)] hang: String, #[serde(default)] don_vi: String, gia: i64,
+    /// Thông số theo từng cột. Không gửi lên thì giữ nguyên thông số cũ.
+    ts: Option<std::collections::BTreeMap<String, String>>,
+}
 impl VatTu {
     fn kiem(&self) -> Result<(), Loi> {
         bat_buoc(&self.ma, "mã hàng")?;
         if self.gia < 0 { return Err(sai("Giá không được âm")) }
         Ok(())
     }
+    /// Chuỗi thông số để lưu và khả năng cắt dùng khi dò mã.
+    fn thong_so(&self) -> Option<(String, Option<f64>)> {
+        let mut b: thong_so::Bo = self.ts.as_ref()?.iter().filter(|x| !x.1.trim().is_empty()).map(|(k, v)| (k.clone(), v.trim().to_string())).collect();
+        b.sort_by_key(|x| thong_so::thu_tu(&x.0));
+        let icu = thong_so::lay(&b, thong_so::ICU).and_then(doc_excel::doc_so);
+        Some((thong_so::ghep(&b), icu))
+    }
 }
 async fn vt_them(State(a): S, Json(v): Json<VatTu>) -> Kq {
     v.kiem()?;
+    let (qc, icu) = v.thong_so().unwrap_or_default();
     let c = a.db();
-    c.execute("INSERT INTO vat_tu(nhom,sku,ma,hang,don_vi,gia,quy_cach) VALUES(?,?,?,?,?,?,?)", params![v.nhom.trim(), v.sku.trim(), v.ma.trim(), v.hang.trim(), v.don_vi.trim(), v.gia, v.quy_cach.trim()])?;
+    c.execute("INSERT INTO vat_tu(nhom,sku,ma,hang,don_vi,gia,quy_cach,icu) VALUES(?,?,?,?,?,?,?,?)", params![v.nhom.trim(), v.sku.trim(), v.ma.trim(), v.hang.trim(), v.don_vi.trim(), v.gia, qc, icu])?;
     let id = c.last_insert_rowid();
     a.tai_lai(&c)?;
     Ok(Json(json!({ "id": id })))
 }
 async fn vt_sua(State(a): S, Path(id): Path<i64>, Json(v): Json<VatTu>) -> Kq {
     v.kiem()?;
+    // Thông số không đổi so với đang hiện thì không ghi, để giá trị phần mềm tự suy ra không bị lưu thành số liệu của hãng.
+    let cu = a.kho().sp.iter().find(|p| p.id == id).map(|p| thong_so::ghep(&p.ts));
+    let ts = v.thong_so().filter(|x| Some(&x.0) != cu.as_ref());
     let c = a.db();
-    let n = c.execute("UPDATE vat_tu SET nhom=?,sku=?,ma=?,hang=?,don_vi=?,gia=?,quy_cach=?,cap_nhat=datetime('now','localtime') WHERE id=?",
-        params![v.nhom.trim(), v.sku.trim(), v.ma.trim(), v.hang.trim(), v.don_vi.trim(), v.gia, v.quy_cach.trim(), id])?;
+    let n = c.execute("UPDATE vat_tu SET nhom=?,sku=?,ma=?,hang=?,don_vi=?,gia=?,cap_nhat=datetime('now','localtime') WHERE id=?",
+        params![v.nhom.trim(), v.sku.trim(), v.ma.trim(), v.hang.trim(), v.don_vi.trim(), v.gia, id])?;
+    if let Some((qc, icu)) = ts {
+        c.execute("UPDATE vat_tu SET quy_cach=?,icu=? WHERE id=?", params![qc, icu, id])?;
+    }
     a.tai_lai(&c)?;
     can(n)
 }
@@ -514,7 +561,7 @@ async fn goi_y(State(a): S, Query(m): Query<MoTa>) -> Json<Value> {
     if m.q.trim().is_empty() {
         return Json(json!({ "ds": k.goi_y(&m.mo_ta), "ket_qua": k.tu_dien(&m.mo_ta, "", None) }));
     }
-    let ds: Vec<_> = k.tim(&m.q, "").into_iter().take(60).map(|p| json!({"ma":p.ma,"hang":p.hang,"gia":p.gia,"nhom":p.nhom,"quy_cach":p.quy_cach})).collect();
+    let ds: Vec<_> = k.tim(&m.q, "").into_iter().take(60).map(|p| json!({"ma":p.ma,"hang":p.hang,"gia":p.gia,"nhom":p.nhom,"quy_cach":thong_so::ghep(&p.ts)})).collect();
     Json(json!({ "ds": ds }))
 }
 

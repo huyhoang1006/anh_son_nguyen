@@ -4,6 +4,7 @@
   --do:#b81c22; --do-nhat:#fdecec; --vang:#8a5a00; --vang-nhat:#fff4d6; --luc:#17683a; --luc-nhat:#e3f4ea;
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html{color-scheme:light;overflow-y:scroll;font:14px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,"Noto Sans",sans-serif;color:var(--muc);background:var(--nen)}
 body{margin:0;min-height:100vh;display:flex;flex-direction:column}
 h1{font-size:21px;margin:0;font-weight:650;text-wrap:balance}
@@ -62,6 +63,14 @@ tbody tr:last-child td{border-bottom:0}
 .loc{display:flex;gap:10px;padding:12px;border-bottom:1px solid var(--vien);flex-wrap:wrap;align-items:center}
 .loc input{flex:1 1 260px}.loc select{flex:0 1 230px}
 .trang{display:flex;gap:10px;align-items:center;justify-content:flex-end;padding:10px 12px;border-top:1px solid var(--vien)}
+
+/* Bảng giá: mỗi thông số một cột, ô lọc nằm ngay dưới tên cột */
+.bang-gia th{vertical-align:top}
+.bang-gia th select{display:block;margin-top:5px;width:100%;min-width:76px;max-width:170px;padding:2px 4px;font-size:12.5px;font-weight:400;border-color:var(--vien)}
+.bang-gia th select.dang-loc{border-color:var(--xanh);background:var(--xanh-nhat);color:var(--xanh);font-weight:600}
+.bang-gia td{white-space:nowrap}
+.bang-gia td.dai{white-space:normal;min-width:230px}
+.bang-gia td.ma{overflow-wrap:normal}
 
 /* Trang báo giá */
 .tt{margin-bottom:16px;overflow:hidden}

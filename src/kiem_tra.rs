@@ -67,3 +67,23 @@ fn hieu_nhieu_cach_viet() {
         assert_eq!(k.tu_dien(mt, "", None).don_gia, None, "{mt}");
     }
 }
+
+/// Thông số phải tách đúng cột, và mã mà tệp thông số bỏ sót vẫn có giá trị đọc từ tên mã.
+#[test]
+fn tach_cot_thong_so() {
+    let Some((_, k)) = kho_that() else { return };
+    let lay = |ma: &str, c: &str| crate::thong_so::lay(&k.sp.iter().find(|p| p.ma == ma).unwrap_or_else(|| panic!("{ma}")).ts, c).unwrap_or("").to_string();
+    let hang = |ma: &str| ["Pole", "Current (A)", "Icu (kA)", "Ics (kA)", "Type", "Operation"].map(|c| lay(ma, c)).join("|");
+    assert_eq!(hang("NXA16N06-MD3-AC220/230/240TP"), "3P|630|50|42|Drawout|Motor");
+    assert_eq!(hang("NXA20N20-MD4-AC220/230/240TP"), "4P|2000|80|50|Drawout|Motor");
+    assert_eq!(hang("NXA16N10-PF4-AC220/230/240TP"), "4P|1000|50|42|Fixed|Motor"); // không có trong tệp thông số
+    assert_eq!(hang("NXM-125S/3300 100A"), "3P|100|25|15||");
+    assert_eq!(lay("NXB-63H 1P B10 10kA", "Curve"), "B");
+    assert_eq!(lay("NXC-32 380V 50/60Hz", "Control Voltage"), "380V");
+    let mut dem: std::collections::BTreeMap<&str, (usize, usize, usize)> = Default::default();
+    for p in &k.sp {
+        let d = dem.entry(&p.nhom).or_default();
+        d.0 += 1; d.1 += usize::from(!p.ts.is_empty()); d.2 += usize::from(!p.quy_cach.is_empty());
+    }
+    for (n, d) in dem { println!("{n}: {} mã, trước có thông số {}, nay {}", d.0, d.2, d.1) }
+}

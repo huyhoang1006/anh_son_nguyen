@@ -1,0 +1,192 @@
+//! Tách thông số kỹ thuật thành từng cột (Pole, Current, Icu...) để hiện như bảng Excel của hãng.
+//!
+//! Thông số lấy theo thứ tự: dòng của chính mã đó trong tệp thông số, rồi đọc từ tên mã,
+//! rồi lấy theo họ sản phẩm nếu mọi mã cùng họ đều ghi một giá trị.
+
+use crate::khop::{tien_to, Loai, SanPham};
+use regex::Regex;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+pub const CUC: &str = "Pole";
+pub const DONG: &str = "Current (A)";
+pub const ICU: &str = "Icu (kA)";
+pub const ICS: &str = "Ics (kA)";
+pub const MO_TA: &str = "Mô tả";
+/// Các cột dùng chung khi xem mọi nhóm cùng lúc.
+pub const COT_CHUNG: [&str; 4] = [CUC, DONG, ICU, ICS];
+
+const THU_TU: [&str; 40] = [
+    CUC, DONG, ICU, ICS, "Type", "Operation", "Release", "Curve", "I∆n (mA)", "Ue", "Class", "Uc (V)", "Imax (8/20us) (kA)",
+    "Iimp (10/350us) (kA)", "Short circuit current Isc (8/20us)(KA)", "Setting Current (A)", "Contactor Apply", "Control Voltage",
+    "Main Contact", "Auxiliary Contact", "Conventional thermal current (Ith)", "Controlled Capacitor capacity(kvar)", "Type Measurement",
+    "Measurement Range", "Accuracy Class", "Feature", "Phase", "Voltage", "Input Voltage (VAC)", "Power", "Power (KW)", "Power light load (KW)",
+    "Load Type", "Bypass Contactor (A)", "Shape", "Install Type", "Way", "Row", "Material", "Size (mm)",
+];
+
+pub fn thu_tu(c: &str) -> usize {
+    THU_TU.iter().position(|x| *x == c).unwrap_or(match c { MO_TA => 99, "Remark" | "Optional" => 90, _ => 50 })
+}
+
+pub type Bo = Vec<(String, String)>;
+
+fn dat(b: &mut Bo, k: &str, v: impl Into<String>, de: bool) {
+    let v = v.into();
+    match b.iter_mut().find(|x| x.0 == k) {
+        Some(x) if de => x.1 = v,
+        Some(_) => {}
+        None => b.push((k.into(), v)),
+    }
+}
+pub fn lay<'a>(b: &'a Bo, k: &str) -> Option<&'a str> {
+    b.iter().find(|x| x.0 == k).map(|x| x.1.as_str())
+}
+
+/// Đọc chuỗi "Pole: 3P; Current (A): 630; ..." đã lưu trong cơ sở dữ liệu.
+pub fn tach(quy_cach: &str) -> Bo {
+    static LA_CUC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([1-4])[pP]?(\s*\+\s*N)?$").unwrap());
+    let mut b = Bo::new();
+    for x in quy_cach.split("; ").map(str::trim).filter(|x| !x.is_empty()) {
+        let (k, v) = x.split_once(": ").unwrap_or((MO_TA, x));
+        let v = v.trim();
+        let k = match k.trim() {
+            "Motor power kW" | "Motor Power (KW)heavy load" => "Power (KW)",
+            "Motor Power (KW)light load" => "Power light load (KW)",
+            k => k,
+        };
+        if k == CUC {
+            match LA_CUC.captures(v) {
+                Some(c) => dat(&mut b, CUC, format!("{}P{}", &c[1], if c.get(2).is_some() { "+N" } else { "" }), true),
+                // Ở các dòng phụ kiện, tệp của hãng ghi lời mô tả vào cột Pole.
+                None => dat(&mut b, MO_TA, v, true),
+            }
+        } else {
+            dat(&mut b, k, if v == "FIXED" { "Fixed" } else { v }, true);
+        }
+    }
+    b
+}
+
+pub fn ghep(b: &Bo) -> String {
+    let sach = |s: &str| s.replace(';', ",").split_whitespace().collect::<Vec<_>>().join(" ");
+    b.iter().filter(|x| !x.1.trim().is_empty()).map(|(k, v)| if k == MO_TA { sach(v) } else { format!("{}: {}", sach(k), sach(v)) }).collect::<Vec<_>>().join("; ")
+}
+
+fn so(x: f64) -> String {
+    format!("{x}")
+}
+
+/// Đọc thêm thông số từ chính tên mã.
+fn tu_ma(p: &SanPham, b: &mut Bo) {
+    macro_rules! bt { ($s:expr) => {{ static R: LazyLock<Regex> = LazyLock::new(|| Regex::new($s).unwrap()); &*R }}; }
+    let (t, ma) = (&p.t, p.ma.as_str());
+    if matches!(t.loai, Loai::Acb | Loai::Mccb | Loai::Elcb | Loai::Mcb | Loai::Rcbo | Loai::Rccb | Loai::Ats) {
+        // Tên mã là chuẩn; tệp thông số có vài dòng ghi nhầm số cực.
+        dat(b, CUC, t.cuc.clone(), true);
+        dat(b, DONG, so(t.dong), true);
+        if !t.cong.is_empty() { dat(b, "Curve", t.cong.clone(), false) }
+        if let Some(r) = t.ro { dat(b, "I∆n (mA)", so(r), false) }
+    }
+    match t.loai {
+        Loai::Acb => {
+            dat(b, "Type", if t.keo_ra { "Drawout" } else { "Fixed" }, false);
+            if ma.ends_with("-AC220/230/240TP") { dat(b, "Operation", "Motor", false) }
+        }
+        Loai::ChongSet => {
+            dat(b, CUC, t.cuc.clone(), false);
+            if let (Some(v), Some(i)) = (t.volt, t.icu) { dat(b, "Uc (V)", so(v), false); dat(b, "Imax (8/20us) (kA)", so(i), false) }
+        }
+        Loai::RoLeNhiet => if let Some((x, y)) = t.dai { dat(b, "Setting Current (A)", format!("{x}~{y}"), false) },
+        Loai::BienDong => dat(b, "Measurement Range", format!("{}/5A", t.dong), false),
+        _ => {}
+    }
+    let nhom = p.nhom.to_lowercase();
+    match nhom.as_str() {
+        "mccb" => {
+            if let Some(c) = bt!(r"^NM8N(?:DC)?-\d+[A-Z]+ [A-Z]+ (\d+) (\d)[PBC]?\b").captures(ma) {
+                dat(b, DONG, &c[1], false); dat(b, CUC, format!("{}P", &c[2]), true);
+            } else if let Some(c) = bt!(r"^NX\w+-\d+[A-Z]+/([234])[34]00\w* (\d+)A").captures(ma) {
+                dat(b, CUC, format!("{}P", &c[1]), true); dat(b, DONG, &c[2], false);
+            }
+        }
+        "mcb" | "rcbo" | "rccb" | "afdd" => {
+            if let Some(c) = bt!(r" ([1-4]P(?:\+N)?)\b").captures(ma) { dat(b, CUC, &c[1], false) }
+            if let Some(c) = bt!(r"P(?:\+N)? ([BCD])(\d+)A?\b").captures(ma) { dat(b, "Curve", &c[1], false); dat(b, DONG, &c[2], false) }
+            else if let Some(c) = bt!(r"P(?:\+N)? (\d+)A\b").captures(ma) { dat(b, DONG, &c[1], false) }
+            if let Some(c) = bt!(r"\b([\d.]+)kA\b").captures(ma) { dat(b, ICU, &c[1], false) }
+            if let Some(c) = bt!(r" ([\d.]+)mA\b").captures(ma) { dat(b, "I∆n (mA)", &c[1], false) }
+            else if let Some(c) = bt!(r" (0\.\d+)A\b").captures(ma) { dat(b, "I∆n (mA)", so((c[1].parse::<f64>().unwrap_or(0.0) * 1000.0).round()), false) }
+            if let Some(c) = bt!(r"\b(DC\d+V)\b").captures(ma) { dat(b, "Ue", &c[1], true) }
+            if let Some(c) = bt!(r"\b(\d+In)\b").captures(ma) { dat(b, "Remark", &c[1], false) }
+        }
+        "contactor" => {
+            if let Some(c) = bt!(r"^(?:NXC|NC8|NCX1|NC2|NCH8|NC1)-(\d+)").captures(ma) { dat(b, DONG, so(c[1].parse().unwrap_or(0.0)), false) }
+            if let Some(c) = bt!(r"^NCH8-\d+[A-Z]*/(\d)(\d)\b").captures(ma) {
+                let v: Vec<String> = [(&c[1], "NO"), (&c[2], "NC")].iter().filter(|x| x.0 != "0").map(|x| format!("{}{}", x.0, x.1)).collect();
+                dat(b, "Main Contact", v.join("+"), false);
+            }
+            if let Some(c) = bt!(r" ((?:AC/DC ?|AC ?|DC ?)?\d+V?(?:[-/]\d+)?V?(?: AC/DC)?)(?:®| |$)").captures(ma) {
+                if c[1].contains('V') { dat(b, "Control Voltage", c[1].trim(), false) }
+            }
+        }
+        "thermal control relay" => if let Some(c) = bt!(r" ([\d.]+)A?-([\d.]+)A").captures(ma) { dat(b, "Setting Current (A)", format!("{}~{}", &c[1], &c[2]), false) },
+        "starter" => {
+            if let Some(c) = bt!(r" ([\d.]+)-([\d.]+)A").captures(ma) { dat(b, "Setting Current (A)", format!("{}~{}", &c[1], &c[2]), false) }
+            if let Some(c) = bt!(r" (\d+V)\b").captures(ma) { dat(b, "Control Voltage", &c[1], false) }
+        }
+        "disconnector" => if let Some(c) = bt!(r"^NH40-(\d+)/([34])").captures(ma) { dat(b, CUC, format!("{}P", &c[2]), false); dat(b, DONG, &c[1], false) },
+        "industry socket" => if let Some(c) = bt!(r"^NXTC-[345](16|32|63|125)[A-Z]+\d+h/(\d+V)").captures(ma) { dat(b, DONG, &c[1], false); dat(b, "Voltage", &c[2], false) },
+        "transformer" => if let Some(c) = bt!(r"class ([\d.]+(?:-[\d.]+)?)").captures(ma) { dat(b, "Accuracy Class", &c[1], false) },
+        "fuse" => {
+            if let Some(c) = bt!(r" ([\d.]+)A\b").captures(ma) { dat(b, DONG, &c[1], false) }
+            if let Some(c) = bt!(r" ([1-3]P)\b").captures(ma) { dat(b, CUC, &c[1], false) }
+        }
+        "meter" => if let Some(c) = bt!(r"^NP\d+-(?:A|V|Hz) ([^(（]+)").captures(ma) { dat(b, "Measurement Range", c[1].trim(), false) },
+        _ => {}
+    }
+}
+
+/// Điền cột thông số cho toàn bộ bảng giá.
+pub fn dien(sp: &mut [SanPham]) {
+    // Khả năng cắt theo họ; None là trong họ có nhiều giá trị khác nhau nên không suy ra.
+    let mut ho: HashMap<(String, &str), Option<String>> = HashMap::new();
+    let can = |p: &SanPham| matches!(p.t.loai, Loai::Acb | Loai::Mccb | Loai::Elcb);
+    for p in sp.iter_mut() {
+        let mut b = tach(&p.quy_cach);
+        tu_ma(p, &mut b);
+        if can(p) {
+            for k in [ICU, ICS] {
+                if let Some(v) = lay(&b, k) {
+                    ho.entry((tien_to(&p.ma), k)).and_modify(|x| if x.as_deref() != Some(v) { *x = None }).or_insert_with(|| Some(v.into()));
+                }
+            }
+        }
+        p.ts = b;
+    }
+    for p in sp.iter_mut() {
+        if can(p) {
+            for k in [ICU, ICS] {
+                if let Some(Some(v)) = ho.get(&(tien_to(&p.ma), k)) {
+                    dat(&mut p.ts, k, v.clone(), false);
+                }
+            }
+        }
+        p.ts.sort_by_key(|x| thu_tu(&x.0));
+        let them = p.ts.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join(" ");
+        p.tim += " ";
+        p.tim += &crate::khop::bo_dau(&them);
+    }
+}
+
+#[cfg(test)]
+mod kiem_tra {
+    use super::*;
+    #[test]
+    fn tach_va_ghep() {
+        let b = tach("Pole: 3; Current (A): 630; Type: FIXED");
+        assert_eq!(ghep(&b), "Pole: 3P; Current (A): 630; Type: Fixed");
+        assert_eq!(tach("Pole: KEY LOCK FOR ACB"), vec![(MO_TA.to_string(), "KEY LOCK FOR ACB".to_string())]);
+        assert_eq!(tach(&ghep(&tach("DIGITAL TIMER 24H"))), tach("DIGITAL TIMER 24H"));
+        assert_eq!(ghep(&vec![("Remark".into(), "a; b: c".into())]), "Remark: a, b: c");
+    }
+}

@@ -259,34 +259,48 @@ function hopXuat() {
 }
 
 /* ---------- Bảng giá ---------- */
-let bang = { q: '', nhom: '', trang: 0, dong: [] };
+let bang = { q: '', nhom: '', trang: 0, loc: {}, cot: [], dong: [] };
 async function trangBangGia() {
   chinh.innerHTML = `<div class="dau"><h1>Bảng giá</h1><button data-act="vt-moi">Thêm mã hàng</button><button class="ch" data-act="vt-nhap">Nhập bảng giá mới (Excel)</button></div>
-    <div class="the"><div class="loc"><input type="search" id="tim-vt" placeholder="Tìm mã, SKU hoặc thông số, ví dụ: NXM 100A" value="${esc(bang.q)}" aria-label="Tìm mã hàng"><select id="loc-nhom" aria-label="Lọc theo nhóm"></select><span class="mo" id="dem-vt"></span></div><div class="cuon"><table><thead><tr><th>Mã hàng</th><th>SKU</th><th>Nhóm</th><th>Hãng</th><th>Thông số</th><th>ĐVT</th><th class="so">Giá vốn</th><th></th></tr></thead><tbody id="ds-vt"></tbody></table></div><div class="trang" id="trang-vt"></div></div>`;
+    <div class="the"><div class="loc"><select id="loc-nhom" aria-label="Lọc theo nhóm"></select><input type="search" id="tim-vt" placeholder="Tìm mã, SKU hoặc thông số, ví dụ: NXM 100A" value="${esc(bang.q)}" aria-label="Tìm mã hàng"><button data-act="vt-bo-loc" id="bo-loc" hidden>Bỏ lọc cột</button><span class="mo" id="dem-vt"></span></div><div class="cuon"><table class="bang-gia"><thead id="dau-vt"></thead><tbody id="ds-vt"></tbody></table></div><div class="trang" id="trang-vt"></div></div>`;
   let cho;
   $('#tim-vt').oninput = e => { clearTimeout(cho); cho = setTimeout(() => { bang.q = e.target.value; bang.trang = 0; taiBang(); }, 200); };
-  $('#loc-nhom').onchange = e => { bang.nhom = e.target.value; bang.trang = 0; taiBang(); };
+  $('#loc-nhom').onchange = e => { bang.nhom = e.target.value; bang.trang = 0; bang.loc = {}; taiBang(); };
+  $('#dau-vt').onchange = e => {
+    const c = e.target.dataset.cot; if (!c) return;
+    if (e.target.value) bang.loc[c] = e.target.value; else delete bang.loc[c];
+    bang.trang = 0; taiBang().then(() => [...document.querySelectorAll('#dau-vt select')].find(x => x.dataset.cot === c)?.focus());
+  };
   await taiBang();
 }
 let lanBang = 0;
+const cotSo = t => /\((A|kA|KA|mA|V|KW|VAC|mm)\)$/.test(t);
 async function taiBang() {
-  const n = ++lanBang, r = await goi('vat-tu?' + new URLSearchParams({ q: bang.q, nhom: bang.nhom, trang: bang.trang }));
+  const n = ++lanBang, r = await goi('vat-tu?' + new URLSearchParams({ q: bang.q, nhom: bang.nhom, trang: bang.trang, loc: JSON.stringify(bang.loc) }));
   if (n !== lanBang || !$('#ds-vt')) return;
-  bang.dong = r.dong;
+  bang.dong = r.dong; bang.cot = r.cot.map(c => c.ten);
+  const tatCa = !bang.nhom, khac = d => Object.entries(d.ts).filter(([k]) => !bang.cot.includes(k)).map(([k, v]) => k === 'Mô tả' ? v : `${k}: ${v}`).join(' · ');
   $('#loc-nhom').innerHTML = `<option value="">Tất cả nhóm</option>` + Object.entries(r.nhom).map(([k, v]) => `<option value="${esc(k)}" ${k === bang.nhom ? 'selected' : ''}>${esc(k || '(không nhóm)')} (${v})</option>`).join('');
   $('#dem-vt').textContent = tien(r.tong) + ' mã';
-  $('#ds-vt').innerHTML = r.dong.map(d => `<tr><td class="ma">${esc(d.ma)}</td><td>${esc(d.sku)}</td><td>${esc(d.nhom)}</td><td>${esc(d.hang)}</td><td class="mo nh">${esc(d.quy_cach)}</td><td>${esc(d.don_vi)}</td><td class="so"><b>${tien(d.gia)}</b></td><td><div class="tac an"><button data-act="vt-sua" data-id="${d.id}">Sửa</button><button class="xoa" data-act="vt-xoa" data-id="${d.id}">Xóa</button></div></td></tr>`).join('') || `<tr><td colspan="8" class="trong">${Object.keys(r.nhom).length ? 'Không có mã nào khớp' : 'Chưa có bảng giá. Hãy nhập tệp Excel bảng giá của hãng.'}</td></tr>`;
+  $('#bo-loc').hidden = !Object.keys(bang.loc).length;
+  $('#dau-vt').innerHTML = `<tr>${tatCa ? '<th>Nhóm</th>' : ''}<th>SKU</th><th>Mã hàng</th>${r.cot.map(c => `<th class="${cotSo(c.ten) ? 'so' : ''}">${esc(c.ten)}${c.loc.length ? `<select data-cot="${esc(c.ten)}" class="${bang.loc[c.ten] ? 'dang-loc' : ''}" aria-label="Lọc cột ${esc(c.ten)}"><option value="">Tất cả</option>${c.loc.map(v => `<option ${v === bang.loc[c.ten] ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : ''}</th>`).join('')}${tatCa ? '<th>Thông số khác</th>' : ''}<th>Hãng</th><th>ĐVT</th><th class="so">Giá vốn</th><th></th></tr>`;
+  $('#ds-vt').innerHTML = r.dong.map(d => `<tr>${tatCa ? `<td>${esc(d.nhom)}</td>` : ''}<td>${esc(d.sku)}</td><td class="ma">${esc(d.ma)}</td>${bang.cot.map(c => `<td class="${cotSo(c) ? 'so' : ''} ${c === 'Mô tả' ? 'dai' : ''}">${esc(d.ts[c])}</td>`).join('')}${tatCa ? `<td class="mo nh dai">${esc(khac(d))}</td>` : ''}<td>${esc(d.hang)}</td><td>${esc(d.don_vi)}</td><td class="so"><b>${tien(d.gia)}</b></td><td><div class="tac an"><button data-act="vt-sua" data-id="${d.id}">Sửa</button><button class="xoa" data-act="vt-xoa" data-id="${d.id}">Xóa</button></div></td></tr>`).join('') || `<tr><td colspan="${bang.cot.length + 8}" class="trong">${Object.keys(r.nhom).length ? 'Không có mã nào khớp' : 'Chưa có bảng giá. Hãy nhập tệp Excel bảng giá của hãng.'}</td></tr>`;
   const cuoi = Math.max(0, Math.ceil(r.tong / 100) - 1);
   $('#trang-vt').innerHTML = cuoi ? `<button data-act="vt-truoc" ${bang.trang ? '' : 'disabled'}>Trang trước</button><span>Trang ${bang.trang + 1}/${cuoi + 1}</span><button data-act="vt-sau" ${bang.trang < cuoi ? '' : 'disabled'}>Trang sau</button>` : '';
 }
-function hopVatTu(d) {
-  const x = d || { ma: '', sku: '', nhom: bang.nhom, hang: '', don_vi: 'cái', gia: null, quy_cach: '' };
+async function hopVatTu(d) {
+  const x = d || { ma: '', sku: '', nhom: bang.nhom, hang: '', don_vi: 'cái', gia: null, ts: {} };
+  // Các ô thông số theo đúng cột của nhóm hàng, kể cả khi đang xem tất cả nhóm.
+  const cot = x.nhom ? (await goi('vat-tu?' + new URLSearchParams({ nhom: x.nhom, trang: 9999 }))).cot.map(c => c.ten) : [...bang.cot, 'Mô tả'];
+  if (!cot.length) cot.push('Pole', 'Current (A)', 'Icu (kA)', 'Ics (kA)', 'Mô tả');
   moHop({
-    tieu_de: d ? 'Sửa mã hàng' : 'Thêm mã hàng', nut: d ? 'Lưu' : 'Thêm',
-    than: `${o('Mã hàng', 'ma', x.ma, 'autofocus')}<div class="luoi">${o('SKU', 'sku', x.sku)}${o('Nhóm', 'nhom', x.nhom)}</div><div class="luoi">${o('Hãng sản xuất', 'hang', x.hang)}${o('Đơn vị tính', 'don_vi', x.don_vi)}${o('Giá vốn (đồng)', 'gia', tien(x.gia), 'inputmode="numeric"')}</div>${o('Thông số', 'quy_cach', x.quy_cach)}`,
+    tieu_de: d ? 'Sửa mã hàng' : 'Thêm mã hàng', nut: d ? 'Lưu' : 'Thêm', rong: true,
+    than: `<div class="luoi" style="grid-template-columns:2fr 1fr 1fr">${o('Mã hàng', 'ma', x.ma, 'autofocus')}${o('SKU', 'sku', x.sku)}${o('Nhóm', 'nhom', x.nhom)}</div><div class="luoi">${o('Hãng sản xuất', 'hang', x.hang)}${o('Đơn vị tính', 'don_vi', x.don_vi)}${o('Giá vốn (đồng)', 'gia', tien(x.gia), 'inputmode="numeric"')}</div>
+      <h2>Thông số</h2><div class="luoi">${cot.map(c => `<label class="o">${esc(c)}<input data-ts="${esc(c)}" value="${esc(x.ts[c])}"></label>`).join('')}</div>`,
     async luu(f) {
       const b = lay(f); b.gia = docTien(b.gia);
       if (b.gia == null) throw Error('Chưa nhập giá vốn');
+      b.ts = {}; for (const i of f.querySelectorAll('[data-ts]')) if (i.value.trim()) b.ts[i.dataset.ts] = i.value.trim();
       d ? await sua('vat-tu/' + d.id, b) : await them('vat-tu', b);
       await taiBang(); bao(d ? 'Đã lưu' : 'Đã thêm mã hàng');
     }
@@ -419,6 +433,7 @@ const HD = {
   'd-xoa': id => { const d = timDong(id); hoi('Xóa dòng?', `“${d.mo_ta.split('\n')[0]}” sẽ bị xóa khỏi tủ ${d.tu.ten}.`, 'Xóa dòng', async () => nhanDong(await xoa('dong/' + id))); },
   'vt-moi': () => hopVatTu(), 'vt-nhap': hopNhapGia, 'vt-sua': id => hopVatTu(bang.dong.find(d => d.id === id)),
   'vt-xoa': id => { const d = bang.dong.find(x => x.id === id); hoi('Xóa mã hàng?', `${d.ma} sẽ bị xóa khỏi bảng giá. Các báo giá đã lập không bị ảnh hưởng.`, 'Xóa mã hàng', async () => { await xoa('vat-tu/' + id); await taiBang(); }); },
+  'vt-bo-loc': () => { bang.loc = {}; bang.trang = 0; return taiBang(); },
   'vt-truoc': () => { bang.trang--; return taiBang(); }, 'vt-sau': () => { bang.trang++; return taiBang(); },
   'kh-moi': () => hopKhach(), 'kh-sua': id => hopKhach(dsKH.find(k => k.id === id)),
   'kh-xoa': id => { const k = dsKH.find(x => x.id === id); hoi('Xóa khách hàng?', `${k.ten} sẽ bị xóa khỏi danh sách. Các báo giá đã lập không bị ảnh hưởng.`, 'Xóa khách hàng', async () => { await xoa('khach-hang/' + id); await trangKhach(); }); },

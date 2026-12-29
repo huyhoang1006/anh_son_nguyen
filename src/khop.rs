@@ -48,6 +48,8 @@ pub struct SanPham {
     pub don_vi: String,
     pub gia: i64,
     pub quy_cach: String,
+    /// Thông số đã tách thành từng cột, theo đúng thứ tự hiển thị.
+    pub ts: crate::thong_so::Bo,
     pub tim: String,
     pub t: ThuocTinh,
 }
@@ -334,7 +336,8 @@ fn xep(mut ds: Vec<&SanPham>) -> Vec<&SanPham> {
 }
 
 impl Kho {
-    pub fn tao(sp: Vec<SanPham>, ghi_nho: HashMap<String, GhiNho>, khung_mccb: f64) -> Self {
+    pub fn tao(mut sp: Vec<SanPham>, ghi_nho: HashMap<String, GhiNho>, khung_mccb: f64) -> Self {
+        crate::thong_so::dien(&mut sp);
         let mut theo_ma = HashMap::with_capacity(sp.len());
         for (i, p) in sp.iter().enumerate() {
             theo_ma.entry(chuan_ma(&p.ma)).or_insert(i);
@@ -559,7 +562,7 @@ impl Kho {
     }
 
     fn goi_y_tu(p: &SanPham) -> GoiY {
-        GoiY { ma: p.ma.clone(), hang: p.hang.clone(), gia: p.gia, nhom: p.nhom.clone(), quy_cach: p.quy_cach.clone() }
+        GoiY { ma: p.ma.clone(), hang: p.hang.clone(), gia: p.gia, nhom: p.nhom.clone(), quy_cach: crate::thong_so::ghep(&p.ts) }
     }
 
     /// Các mã để người dùng chọn thay thế.

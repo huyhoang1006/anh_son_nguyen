@@ -10,6 +10,7 @@ mod doc_excel;
 mod khop;
 #[cfg(test)]
 mod kiem_tra;
+mod thong_so;
 mod tinh;
 mod xuat_excel;
 
