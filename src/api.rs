@@ -5,6 +5,7 @@ use crate::csdl;
 use crate::cua_so;
 use crate::doc_excel::{self, TepGia};
 use crate::khop::{self, Kho};
+use crate::tep;
 use crate::thong_so;
 use crate::tinh;
 use crate::xuat_excel;
@@ -112,15 +113,17 @@ async fn vt_ds(State(a): S, Query(t): Query<Tim>) -> Json<Value> {
     let cot_loc: Vec<Value> = cot.iter().map(|c| {
         let mut v: Vec<&str> = gia_tri.get(c).into_iter().flatten().copied().collect();
         v.sort_by_cached_key(|x| khoa_xep(x));
-        if *c == thong_so::MO_TA || v.len() < 2 || v.len() > 300 { v.clear() }
+        if *c == thong_so::MO_TA || v.len() > 300 { v.clear() }
         json!({ "ten": c, "loc": v })
     }).collect();
     let loc: HashMap<String, String> = serde_json::from_str(&t.loc).unwrap_or_default();
     let mut ds = k.tim(&t.q, &t.nhom);
     ds.retain(|p| loc.iter().all(|(c, v)| thong_so::lay(&p.ts, c) == Some(v)));
-    let dong: Vec<Value> = ds.iter().skip(t.trang * 100).take(100).map(|p| {
+    let trang: Vec<_> = ds.iter().skip(t.trang.saturating_mul(100)).take(100).collect();
+    let kem = tep::cua(&a.db(), &trang.iter().map(|p| p.id).collect::<Vec<_>>()).unwrap_or_default();
+    let dong: Vec<Value> = trang.into_iter().map(|p| {
         let ts: serde_json::Map<String, Value> = p.ts.iter().map(|(c, v)| (c.clone(), json!(v))).collect();
-        json!({"id":p.id,"nhom":p.nhom,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"ts":ts})
+        json!({"id":p.id,"nhom":p.nhom,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"ts":ts,"tep":kem.get(&p.id).cloned().unwrap_or_default()})
     }).collect();
     Json(json!({ "tong": ds.len(), "dong": dong, "nhom": nhom, "cot": cot_loc }))
 }
@@ -171,6 +174,7 @@ async fn vt_sua(State(a): S, Path(id): Path<i64>, Json(v): Json<VatTu>) -> Kq {
 async fn vt_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
     let c = a.db();
     let n = c.execute("DELETE FROM vat_tu WHERE id=?", [id])?;
+    tep::don(&c, &a.dl)?;
     a.tai_lai(&c)?;
     can(n)
 }
@@ -194,9 +198,10 @@ async fn vt_nhap(State(a): S, m: Multipart) -> Kq {
     let (tep, _, o) = gom(m).await?;
     let lay = |k: &str| o.get(k).map(|s| s.trim().to_string()).unwrap_or_default();
     let ghi = lay("ghi") == "1";
+    let (anh, anh_bo) = crate::anh_excel::doc(&tep);
     let d = doc_excel::doc_tep_gia(tep).map_err(sai)?;
     let mut c = a.db();
-    let tk = match d {
+    let mut tk = match d {
         TepGia::BangGia(ds) => {
             let hang = lay("hang");
             bat_buoc(&hang, "hãng sản xuất")?;
@@ -205,8 +210,62 @@ async fn vt_nhap(State(a): S, m: Multipart) -> Kq {
         }
         TepGia::ThongSo(ds) => csdl::nhap_thong_so(&mut c, &ds, ghi)?,
     };
-    if ghi { a.tai_lai(&c)? }
+    tk.anh = tep::gan_anh(&mut c, &a.dl, &anh, ghi).map_err(sai)?;
+    tk.anh_bo = anh_bo;
+    if ghi {
+        tep::don(&c, &a.dl)?;
+        a.tai_lai(&c)?;
+    }
     Ok(Json(serde_json::to_value(tk).unwrap()))
+}
+
+// ---------- Tệp đính kèm ----------
+fn tep_cua(c: &Connection, id: i64) -> Kq {
+    c.query_row("SELECT 1 FROM vat_tu WHERE id=?", [id], |_| Ok(()))?;
+    Ok(Json(json!(tep::cua(c, &[id])?.remove(&id).unwrap_or_default())))
+}
+async fn tep_ds(State(a): S, Path(id): Path<i64>) -> Kq {
+    tep_cua(&a.db(), id)
+}
+/// Nhận một hoặc nhiều tệp cùng lúc.
+async fn tep_them(State(a): S, Path(id): Path<i64>, mut m: Multipart) -> Kq {
+    let mut ds = vec![];
+    while let Some(f) = m.next_field().await.map_err(|_| sai("Không nhận được tệp"))? {
+        let ten = f.file_name().unwrap_or("tep").to_string();
+        let b = f.bytes().await.map_err(|_| sai("Tổng dung lượng gửi một lần quá lớn. Hãy chia ra vài lần."))?;
+        if b.is_empty() { return Err(sai(format!("Tệp {ten} rỗng"))) }
+        if b.len() > tep::TOI_DA_MOT_TEP { return Err(sai(format!("Tệp {ten} lớn hơn 50 MB"))) }
+        ds.push((ten, b));
+    }
+    if ds.is_empty() { return Err(sai("Chưa chọn tệp")) }
+    let mut c = a.db();
+    c.query_row("SELECT 1 FROM vat_tu WHERE id=?", [id], |_| Ok(()))?;
+    let tx = c.transaction()?;
+    for (ten, b) in &ds { tep::luu(&tx, &a.dl, id, ten, b).map_err(sai)?; }
+    tx.commit()?;
+    tep_cua(&c, id)
+}
+async fn tep_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
+    let c = a.db();
+    let vt: i64 = c.query_row("SELECT vat_tu_id FROM tep WHERE id=?", [id], |r| r.get(0))?;
+    c.execute("DELETE FROM tep WHERE id=?", [id])?;
+    tep::don(&c, &a.dl)?;
+    tep_cua(&c, vt)
+}
+#[derive(Deserialize)]
+struct Mo { #[serde(default)] tai: String }
+async fn tep_mo(State(a): S, Path(id): Path<i64>, Query(q): Query<Mo>) -> Kq<Response> {
+    let (ten, kieu, bam): (String, String, String) = a.db().query_row("SELECT ten,kieu,bam FROM tep WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let b = tokio::fs::read(tep::thu_muc(&a.dl).join(bam)).await.map_err(|_| Loi(StatusCode::NOT_FOUND, "Tệp không còn trên máy này".into()))?;
+    // Chỉ ảnh và PDF được mở thẳng. Mọi kiểu khác buộc tải về, để trang web lạ không chạy trong phần mềm.
+    let cach = if kieu.is_empty() || q.tai == "1" { "attachment" } else { "inline" };
+    let ma: String = ten.bytes().map(|x| if x.is_ascii_alphanumeric() || b"-_.".contains(&x) { (x as char).to_string() } else { format!("%{x:02X}") }).collect();
+    Ok(([
+        (header::CONTENT_TYPE, if kieu.is_empty() { "application/octet-stream".into() } else { kieu }),
+        (header::CONTENT_DISPOSITION, format!("{cach}; filename*=UTF-8''{ma}")),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+        (header::CACHE_CONTROL, "private, max-age=31536000, immutable".into()),
+    ], b).into_response())
 }
 
 // ---------- Khách hàng ----------
@@ -644,7 +703,7 @@ async fn chan_ngoai(State(a): S, h: HeaderMap, r: Request, next: Next) -> Respon
         return Loi(StatusCode::FORBIDDEN, "Yêu cầu bị từ chối".into()).into_response();
     }
     let mut p = next.run(r).await;
-    p.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    p.headers_mut().entry(header::CACHE_CONTROL).or_insert(header::HeaderValue::from_static("no-store"));
     p
 }
 
@@ -659,6 +718,8 @@ pub fn duong_dan(a: Arc<App>) -> Router {
         .route("/api/vat-tu", get(vt_ds).post(vt_them))
         .route("/api/vat-tu/nhap", post(vt_nhap))
         .route("/api/vat-tu/{id}", put(vt_sua).delete(vt_xoa))
+        .route("/api/vat-tu/{id}/tep", get(tep_ds).post(tep_them).layer(DefaultBodyLimit::max(300 * 1024 * 1024)))
+        .route("/api/tep/{id}", get(tep_mo).delete(tep_xoa))
         .route("/api/khach-hang", get(kh_ds).post(kh_them))
         .route("/api/khach-hang/{id}", put(kh_sua).delete(kh_xoa))
         .route("/api/ghi-nho", get(gn_ds).post(gn_them))

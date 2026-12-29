@@ -274,17 +274,59 @@ async function trangBangGia() {
   await taiBang();
 }
 let lanBang = 0;
-const cotSo = t => /\((A|kA|KA|mA|V|KW|VAC|mm)\)$/.test(t);
+const urlTep = (t, tai) => `/api/tep/${t.id}?v=${t.v}${tai ? '&tai=1' : ''}`;
+const duoi = ten => (/\.([^.]{1,5})$/.exec(ten)?.[1] || 'tệp').toUpperCase();
+/** Ô đính kèm trong bảng: ảnh hiện luôn, tệp khác hiện loại tệp. Bấm vào để xem đủ, thêm hoặc xóa. */
+function veTep(d) {
+  const ds = [...d.tep].sort((a, b) => b.anh - a.anh), hien = ds.slice(0, 3);
+  return `<button data-act="tep" data-id="${d.id}" class="${ds.length ? '' : 'trong-tep'}" title="${esc(ds.map(t => t.ten).join('\n') || 'Gắn hình ảnh, tài liệu')}" aria-label="${ds.length ? `Xem ${ds.length} tệp đính kèm của ${esc(d.ma)}` : `Gắn tệp cho ${esc(d.ma)}`}">${hien.map(t => t.anh ? `<img src="${urlTep(t)}" alt="" loading="lazy">` : `<span class="loai">${esc(duoi(t.ten))}</span>`).join('')}${ds.length > 3 ? `<span class="loai">+${ds.length - 3}</span>` : ''}${ds.length ? '' : '+ Thêm'}</button>`;
+}
+const co = n => n >= 1048576 ? (n / 1048576).toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+function hopTep(d) {
+  moHop({
+    tieu_de: 'Hình ảnh và tệp đính kèm', phu: d.ma, rong: true, nut: '', huy: 'Đóng',
+    than: `<label class="tha" id="tha"><input type="file" multiple id="chon-tep"><span><b>Chọn tệp</b> hoặc kéo thả vào đây</span><span class="mo nh">Được nhiều tệp cùng lúc, mỗi tệp tối đa 50 MB. Dán ảnh chụp màn hình bằng Ctrl+V cũng được.</span></label><div class="ds-tep" id="ds-tep"></div>`,
+  });
+  const loi = $('.loi', hop), tha = $('#tha');
+  const ve = () => {
+    $('#ds-tep').innerHTML = d.tep.map(t => `<div class="the-tep"><a href="${urlTep(t, !t.anh && !t.pdf)}" ${t.anh || t.pdf ? 'target="_blank"' : 'download'} title="${t.anh || t.pdf ? 'Mở' : 'Tải về'} ${esc(t.ten)}">${t.anh ? `<img src="${urlTep(t)}" alt="${esc(t.ten)}">` : `<span class="loai to">${esc(duoi(t.ten))}</span>`}</a><div class="t" title="${esc(t.ten)}">${esc(t.ten)}</div><div class="hang"><span class="mo nh">${co(t.kich_thuoc)}</span><a class="nh" href="${urlTep(t, true)}" download>Tải về</a><button type="button" class="lk xoa nh" data-xoa="${t.id}">Xóa</button></div></div>`).join('') || '<p class="mo">Mã này chưa có tệp nào.</p>';
+    const o = $(`#ds-vt [data-act=tep][data-id="${d.id}"]`); if (o) o.parentElement.innerHTML = veTep(d);
+  };
+  const lam = async f => { loi.hidden = true; try { d.tep = await f(); if (hop.open && $('#ds-tep')) ve(); } catch (x) { loi.textContent = x.message; loi.hidden = false; } };
+  const gui = async fs => {
+    if (!fs.length || tha.classList.contains('ban')) return;
+    const to = [...fs].find(f => f.size > 50 * 1048576);
+    if (to) { loi.textContent = `Tệp ${to.name} lớn hơn 50 MB`; loi.hidden = false; return; }
+    const b = new FormData(); for (const f of fs) b.append('tep', f, f.name);
+    tha.classList.add('ban');
+    await lam(() => goi(`vat-tu/${d.id}/tep`, { method: 'POST', body: b }));
+    tha.classList.remove('ban');
+  };
+  $('#chon-tep').onchange = async e => { await gui(e.target.files); e.target.value = ''; };
+  tha.ondragover = e => { e.preventDefault(); tha.classList.add('keo'); };
+  tha.ondragleave = () => tha.classList.remove('keo');
+  tha.ondrop = e => { e.preventDefault(); tha.classList.remove('keo'); gui(e.dataTransfer.files); };
+  $('form', hop).onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); gui(e.clipboardData.files); } };
+  // Bấm Xóa lần đầu để hỏi lại, lần hai mới xóa.
+  $('#ds-tep').onclick = e => {
+    const n = e.target.closest('[data-xoa]'); if (!n) return;
+    if (!n.dataset.hoi) { n.dataset.hoi = 1; n.textContent = 'Bấm lần nữa để xóa'; setTimeout(() => { delete n.dataset.hoi; n.textContent = 'Xóa'; }, 3500); return; }
+    lam(() => xoa('tep/' + n.dataset.xoa));
+  };
+  ve();
+}
 async function taiBang() {
   const n = ++lanBang, r = await goi('vat-tu?' + new URLSearchParams({ q: bang.q, nhom: bang.nhom, trang: bang.trang, loc: JSON.stringify(bang.loc) }));
   if (n !== lanBang || !$('#ds-vt')) return;
+  // Cột mô tả rất rộng, trang nào không có dòng nào ghi mô tả thì ẩn đi.
+  if (!r.dong.some(d => d.ts['Mô tả'])) r.cot = r.cot.filter(c => c.ten !== 'Mô tả');
   bang.dong = r.dong; bang.cot = r.cot.map(c => c.ten);
   const tatCa = !bang.nhom, khac = d => Object.entries(d.ts).filter(([k]) => !bang.cot.includes(k)).map(([k, v]) => k === 'Mô tả' ? v : `${k}: ${v}`).join(' · ');
   $('#loc-nhom').innerHTML = `<option value="">Tất cả nhóm</option>` + Object.entries(r.nhom).map(([k, v]) => `<option value="${esc(k)}" ${k === bang.nhom ? 'selected' : ''}>${esc(k || '(không nhóm)')} (${v})</option>`).join('');
   $('#dem-vt').textContent = tien(r.tong) + ' mã';
   $('#bo-loc').hidden = !Object.keys(bang.loc).length;
-  $('#dau-vt').innerHTML = `<tr>${tatCa ? '<th>Nhóm</th>' : ''}<th>SKU</th><th>Mã hàng</th>${r.cot.map(c => `<th class="${cotSo(c.ten) ? 'so' : ''}">${esc(c.ten)}${c.loc.length ? `<select data-cot="${esc(c.ten)}" class="${bang.loc[c.ten] ? 'dang-loc' : ''}" aria-label="Lọc cột ${esc(c.ten)}"><option value="">Tất cả</option>${c.loc.map(v => `<option ${v === bang.loc[c.ten] ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : ''}</th>`).join('')}${tatCa ? '<th>Thông số khác</th>' : ''}<th>Hãng</th><th>ĐVT</th><th class="so">Giá vốn</th><th></th></tr>`;
-  $('#ds-vt').innerHTML = r.dong.map(d => `<tr>${tatCa ? `<td>${esc(d.nhom)}</td>` : ''}<td>${esc(d.sku)}</td><td class="ma">${esc(d.ma)}</td>${bang.cot.map(c => `<td class="${cotSo(c) ? 'so' : ''} ${c === 'Mô tả' ? 'dai' : ''}">${esc(d.ts[c])}</td>`).join('')}${tatCa ? `<td class="mo nh dai">${esc(khac(d))}</td>` : ''}<td>${esc(d.hang)}</td><td>${esc(d.don_vi)}</td><td class="so"><b>${tien(d.gia)}</b></td><td><div class="tac an"><button data-act="vt-sua" data-id="${d.id}">Sửa</button><button class="xoa" data-act="vt-xoa" data-id="${d.id}">Xóa</button></div></td></tr>`).join('') || `<tr><td colspan="${bang.cot.length + 8}" class="trong">${Object.keys(r.nhom).length ? 'Không có mã nào khớp' : 'Chưa có bảng giá. Hãy nhập tệp Excel bảng giá của hãng.'}</td></tr>`;
+  $('#dau-vt').innerHTML = `<tr>${tatCa ? '<th class="trai">Nhóm</th>' : ''}<th class="trai">SKU</th><th class="trai">Mã hàng</th>${r.cot.map(c => `<th class="${c.ten === 'Mô tả' ? 'trai' : ''}">${esc(c.ten)}${c.loc.length ? `<select data-cot="${esc(c.ten)}" class="${bang.loc[c.ten] ? 'dang-loc' : ''}" aria-label="Lọc cột ${esc(c.ten)}"><option value="">Tất cả</option>${c.loc.map(v => `<option ${v === bang.loc[c.ten] ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : ''}</th>`).join('')}${tatCa ? '<th class="trai">Thông số khác</th>' : ''}<th>Hình, tệp</th><th>Hãng</th><th>ĐVT</th><th class="so">Giá vốn</th><th></th></tr>`;
+  $('#ds-vt').innerHTML = r.dong.map(d => `<tr>${tatCa ? `<td class="trai">${esc(d.nhom)}</td>` : ''}<td class="trai">${esc(d.sku)}</td><td class="ma">${esc(d.ma)}</td>${bang.cot.map(c => `<td class="${c === 'Mô tả' ? 'dai' : ''}">${esc(d.ts[c])}</td>`).join('')}${tatCa ? `<td class="mo nh dai">${esc(khac(d))}</td>` : ''}<td class="o-tep">${veTep(d)}</td><td>${esc(d.hang)}</td><td>${esc(d.don_vi)}</td><td class="so"><b>${tien(d.gia)}</b></td><td><div class="tac an"><button data-act="vt-sua" data-id="${d.id}">Sửa</button><button class="xoa" data-act="vt-xoa" data-id="${d.id}">Xóa</button></div></td></tr>`).join('') || `<tr><td colspan="${bang.cot.length + 9}" class="trong">${Object.keys(r.nhom).length ? 'Không có mã nào khớp' : 'Chưa có bảng giá. Hãy nhập tệp Excel bảng giá của hãng.'}</td></tr>`;
   const cuoi = Math.max(0, Math.ceil(r.tong / 100) - 1);
   $('#trang-vt').innerHTML = cuoi ? `<button data-act="vt-truoc" ${bang.trang ? '' : 'disabled'}>Trang trước</button><span>Trang ${bang.trang + 1}/${cuoi + 1}</span><button data-act="vt-sau" ${bang.trang < cuoi ? '' : 'disabled'}>Trang sau</button>` : '';
 }
@@ -321,8 +363,8 @@ function hopNhapGia() {
       if (xem) { await taiBang(); bao(r.loai === 'thong_so' ? 'Đã bổ sung thông số' : 'Đã cập nhật bảng giá'); return; }
       xem = r;
       $('#kq-nhap').innerHTML = r.loai === 'thong_so'
-        ? `<div class="tk"><div><b>${tien(r.doi_gia)}</b>mã được bổ sung thông số</div><div><b>${tien(r.vang_mat)}</b>mã không có trong bảng giá, bỏ qua</div></div><p class="mo nh" style="margin-top:8px">Tệp này không có cột giá nên chỉ dùng làm bảng thông số.</p>`
-        : `<div class="tk"><div><b>${tien(r.them)}</b>mã mới</div><div><b>${tien(r.doi_gia)}</b>mã đổi giá</div><div><b>${tien(r.khong_doi)}</b>mã giữ nguyên</div><div><b>${tien(r.vang_mat)}</b>mã cũ không có trong tệp${r.da_xoa ? ', sẽ bị xóa' : ', vẫn giữ'}</div></div>${r.vi_du.length ? `<div class="gy" style="margin-top:10px;max-height:220px"><table><thead><tr><th>Mã đổi giá</th><th class="so">Giá cũ</th><th class="so">Giá mới</th></tr></thead><tbody>${r.vi_du.map(v => `<tr><td class="ma">${esc(v.ma)}</td><td class="so">${tien(v.cu)}</td><td class="so">${tien(v.moi)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+        ? `<div class="tk"><div><b>${tien(r.doi_gia)}</b>mã được bổ sung thông số</div><div><b>${tien(r.vang_mat)}</b>mã không có trong bảng giá, bỏ qua</div>${r.anh ? `<div><b>${tien(r.anh)}</b>ảnh gắn được vào mã hàng</div>` : ''}${r.anh_bo ? `<div><b>${tien(r.anh_bo)}</b>ảnh không rõ của mã nào, cần gắn tay</div>` : ''}</div><p class="mo nh" style="margin-top:8px">Tệp này không có cột giá nên chỉ dùng làm bảng thông số.</p>`
+        : `<div class="tk"><div><b>${tien(r.them)}</b>mã mới</div><div><b>${tien(r.doi_gia)}</b>mã đổi giá</div><div><b>${tien(r.khong_doi)}</b>mã giữ nguyên</div><div><b>${tien(r.vang_mat)}</b>mã cũ không có trong tệp${r.da_xoa ? ', sẽ bị xóa' : ', vẫn giữ'}</div>${r.anh ? `<div><b>${tien(r.anh)}</b>ảnh gắn được vào mã hàng</div>` : ''}</div>${r.vi_du.length ? `<div class="gy" style="margin-top:10px;max-height:220px"><table><thead><tr><th>Mã đổi giá</th><th class="so">Giá cũ</th><th class="so">Giá mới</th></tr></thead><tbody>${r.vi_du.map(v => `<tr><td class="ma">${esc(v.ma)}</td><td class="so">${tien(v.cu)}</td><td class="so">${tien(v.moi)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
       nut.textContent = 'Lưu vào phần mềm';
       return false;
     }
@@ -433,6 +475,7 @@ const HD = {
   'd-xoa': id => { const d = timDong(id); hoi('Xóa dòng?', `“${d.mo_ta.split('\n')[0]}” sẽ bị xóa khỏi tủ ${d.tu.ten}.`, 'Xóa dòng', async () => nhanDong(await xoa('dong/' + id))); },
   'vt-moi': () => hopVatTu(), 'vt-nhap': hopNhapGia, 'vt-sua': id => hopVatTu(bang.dong.find(d => d.id === id)),
   'vt-xoa': id => { const d = bang.dong.find(x => x.id === id); hoi('Xóa mã hàng?', `${d.ma} sẽ bị xóa khỏi bảng giá. Các báo giá đã lập không bị ảnh hưởng.`, 'Xóa mã hàng', async () => { await xoa('vat-tu/' + id); await taiBang(); }); },
+  'tep': id => hopTep(bang.dong.find(d => d.id === id)),
   'vt-bo-loc': () => { bang.loc = {}; bang.trang = 0; return taiBang(); },
   'vt-truoc': () => { bang.trang--; return taiBang(); }, 'vt-sau': () => { bang.trang++; return taiBang(); },
   'kh-moi': () => hopKhach(), 'kh-sua': id => hopKhach(dsKH.find(k => k.id === id)),

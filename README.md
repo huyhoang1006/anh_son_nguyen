@@ -51,7 +51,7 @@ makensis bo_cai.nsi
 
 ## Nơi lưu dữ liệu
 
-`%LOCALAPPDATA%\BaoGiaTuDien\du_lieu.db`. Cài đè bản mới hoặc gỡ phần mềm đều không mất tệp này. Muốn sao lưu thì thoát phần mềm rồi chép tệp này đi.
+Trong thư mục `%LOCALAPPDATA%\BaoGiaTuDien`: `du_lieu.db` là báo giá, bảng giá, cài đặt; `tep_dinh_kem` là các tệp gắn vào mã hàng. Cài đè bản mới hoặc gỡ phần mềm đều không mất hai mục này. Muốn sao lưu thì thoát phần mềm rồi chép cả hai đi.
 
 ## Mã nguồn
 
@@ -61,6 +61,10 @@ makensis bo_cai.nsi
 | `src/doc_excel.rs` | Đọc bảng giá và biểu của khách |
 | `src/xuat_excel.rs` | Xuất báo giá ra Excel |
 | `src/tinh.rs` | Tính tiền |
+| `src/thong_so.rs` | Tách thông số thành từng cột |
+| `src/tep.rs` | Tệp đính kèm của mã hàng |
+| `src/anh_excel.rs` | Lấy ảnh thiết bị nhúng trong tệp Excel |
+| `src/cap_nhat.rs` | Tự cập nhật phần mềm |
 | `src/csdl.rs` | Cơ sở dữ liệu SQLite |
 | `src/api.rs` | Các đường dẫn thêm, xem, sửa, xóa |
 | `src/cua_so.rs` | Mở cửa sổ phần mềm |

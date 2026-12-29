@@ -1,6 +1,7 @@
 // Bản phát hành trên Windows không hiện cửa sổ dòng lệnh.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod anh_excel;
 mod api;
 mod cap_nhat;
 mod chu_so;
@@ -10,6 +11,7 @@ mod doc_excel;
 mod khop;
 #[cfg(test)]
 mod kiem_tra;
+mod tep;
 mod thong_so;
 mod tinh;
 mod xuat_excel;
@@ -50,10 +52,11 @@ async fn chay() -> Result<(), String> {
     let (nghe, cong) = nghe.ok_or("Không mở được cổng nội bộ")?;
 
     let mut c = csdl::mo(&dl.join("du_lieu.db")).map_err(|e| format!("Không mở được cơ sở dữ liệu: {e}"))?;
-    if let Err(e) = csdl::nap_lan_dau(&mut c, &thu_muc_goc()) {
+    if let Err(e) = csdl::nap_lan_dau(&mut c, &thu_muc_goc()).and_then(|_| csdl::nap_anh_lan_dau(&mut c, &thu_muc_goc(), &dl)) {
         eprintln!("Nạp dữ liệu ban đầu lỗi: {e}");
         let _ = std::fs::write(dl.join("loi.txt"), &e);
     }
+    let _ = tep::don(&c, &dl);
     let kho = csdl::tai_kho(&c).map_err(|e| e.to_string())?;
     let app = Arc::new(api::App { db: Mutex::new(c), kho: RwLock::new(Arc::new(kho)), tat: Default::default(), lan_cuoi: Default::default(), cua_so: Default::default(), dl: dl.clone() });
 

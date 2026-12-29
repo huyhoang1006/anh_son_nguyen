@@ -60,6 +60,9 @@ pub fn tach(quy_cach: &str) -> Bo {
                 // Ở các dòng phụ kiện, tệp của hãng ghi lời mô tả vào cột Pole.
                 None => dat(&mut b, MO_TA, v, true),
             }
+        } else if [DONG, "Setting Current (A)"].contains(&k) && !v.starts_with(|c: char| c.is_ascii_digit()) || k == "Ue" && v.len() > 12 {
+            // Lời mô tả bị ghi nhầm vào cột dòng điện hoặc điện áp.
+            dat(&mut b, MO_TA, v, true);
         } else {
             dat(&mut b, k, if v == "FIXED" { "Fixed" } else { v }, true);
         }

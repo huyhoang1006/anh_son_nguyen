@@ -61,6 +61,35 @@ fn trang_hien(wb: &calamine::Sheets<Cursor<Vec<u8>>>) -> Vec<(String, bool)> {
     wb.sheets_metadata().iter().map(|s| (s.name.clone(), s.visible == SheetVisible::Visible)).collect()
 }
 
+/// Dòng tiêu đề của bảng mã hàng: (vị trí dòng, tên các cột đã bỏ dấu).
+fn dong_tieu_de(r: &Range<Data>) -> Option<(usize, Vec<String>)> {
+    r.rows().take(20).enumerate().find_map(|(i, d)| {
+        let t: Vec<String> = d.iter().map(|x| bo_dau(&chu(Some(x)))).collect();
+        (t.iter().any(|x| la_cot_ma(x)) && t.iter().filter(|x| !x.is_empty()).count() >= 2).then_some((i, t))
+    })
+}
+fn cot_sku(t: &[String]) -> Option<usize> {
+    t.iter().position(|x| ["sku", "ordering code", "ma dat hang", "order code"].iter().any(|k| x.contains(k)))
+}
+
+/// Mã hàng và SKU ở từng dòng của các trang cần xem. Số dòng đếm từ 0 như trong tệp Excel.
+pub fn ma_theo_dong(b: Vec<u8>, trang: &[&str]) -> std::collections::HashMap<(String, u32), (String, String)> {
+    let mut ra = std::collections::HashMap::new();
+    let Ok(mut wb) = mo(b) else { return ra };
+    for (ten, _) in trang_hien(&wb).into_iter().filter(|x| trang.contains(&x.0.as_str())) {
+        let Ok(r) = wb.worksheet_range(&ten) else { continue };
+        let (Some((hd, t)), Some(dau)) = (dong_tieu_de(&r), r.start()) else { continue };
+        let (c_ma, c_sku) = (t.iter().position(|x| la_cot_ma(x)).unwrap(), cot_sku(&t));
+        for (i, d) in r.rows().enumerate().skip(hd + 1) {
+            let ma = chu(d.get(c_ma)).split_whitespace().collect::<Vec<_>>().join(" ");
+            if !ma.is_empty() {
+                ra.insert((ten.clone(), dau.0 + i as u32), (ma, c_sku.map(|c| chu(d.get(c))).unwrap_or_default()));
+            }
+        }
+    }
+    ra
+}
+
 /// Nhận dạng tệp giá: có cột giá là bảng giá, không có thì là bảng thông số.
 pub fn doc_tep_gia(b: Vec<u8>) -> Result<TepGia, String> {
     let mut wb = mo(b)?;
@@ -68,13 +97,9 @@ pub fn doc_tep_gia(b: Vec<u8>) -> Result<TepGia, String> {
     for (ten, hien) in trang_hien(&wb) {
         if !hien { continue }
         let Ok(r) = wb.worksheet_range(&ten) else { continue };
-        let Some((hd, tieu)) = r.rows().take(20).enumerate().find_map(|(i, d)| {
-            let t: Vec<String> = d.iter().map(|x| bo_dau(&chu(Some(x)))).collect();
-            let co_ma = t.iter().any(|x| la_cot_ma(x));
-            (co_ma && t.iter().filter(|x| !x.is_empty()).count() >= 2).then_some((i, t))
-        }) else { continue };
+        let Some((hd, tieu)) = dong_tieu_de(&r) else { continue };
         let c_ma = tieu.iter().position(|x| la_cot_ma(x)).unwrap();
-        let c_sku = tieu.iter().position(|x| ["sku", "ordering code", "ma dat hang", "order code"].iter().any(|k| x.contains(k)) );
+        let c_sku = cot_sku(&tieu);
         let c_nhom = tieu.iter().position(|x| ["product line", "nhom", "chung loai", "category"].iter().any(|k| x.contains(k)));
         let c_gia = tieu.iter().rposition(|x| x.contains("pnb") || x.contains("gia") || x.contains("price"));
         let c_icu = tieu.iter().position(|x| x.starts_with("icu"));

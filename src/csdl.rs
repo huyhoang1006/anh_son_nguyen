@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS dong(
   so_luong REAL NOT NULL DEFAULT 0, don_gia INTEGER, trang_thai TEXT NOT NULL DEFAULT 'chua',
   ly_do TEXT NOT NULL DEFAULT '', ghi_chu TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS i_dong ON dong(tu_id, thu_tu);
+CREATE TABLE IF NOT EXISTS tep(
+  id INTEGER PRIMARY KEY, vat_tu_id INTEGER NOT NULL REFERENCES vat_tu(id) ON DELETE CASCADE,
+  ten TEXT NOT NULL, kieu TEXT NOT NULL DEFAULT '', kich_thuoc INTEGER NOT NULL, bam TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS i_tep ON tep(vat_tu_id);
 CREATE TABLE IF NOT EXISTS cai_dat(khoa TEXT PRIMARY KEY, gia_tri TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hinh(ten TEXT PRIMARY KEY, du_lieu BLOB NOT NULL);
 ";
@@ -119,6 +123,9 @@ pub struct ThongKeNhap {
     pub vang_mat: usize,
     pub da_xoa: usize,
     pub vi_du: Vec<Value>,
+    /// Số ảnh gắn được vào mã hàng, và số ảnh không xác định được thuộc mã nào.
+    pub anh: usize,
+    pub anh_bo: usize,
 }
 
 /// Nhập bảng giá: thêm mã mới, cập nhật giá mã cũ. `ghi` = false thì chỉ tính thử, không lưu.
@@ -194,6 +201,15 @@ pub fn luu_ghi_nho(c: &Connection, mo_ta: &str, ma: &str, hang: &str, gia: Optio
         "INSERT INTO ghi_nho(khoa,mo_ta,ma,hang,gia) VALUES(?,?,?,?,?) ON CONFLICT(khoa) DO UPDATE SET mo_ta=excluded.mo_ta, ma=excluded.ma, hang=excluded.hang, gia=excluded.gia",
         params![khop::khoa(mo_ta), mo_ta.trim(), ma.trim(), hang.trim(), gia],
     )?;
+    Ok(())
+}
+
+/// Lấy ảnh thiết bị có sẵn trong bảng thông số. Chạy một lần, kể cả với máy đã dùng từ bản cũ.
+pub fn nap_anh_lan_dau(c: &mut Connection, goc: &Path, dl: &Path) -> std::result::Result<(), String> {
+    let da: Option<String> = c.query_row("SELECT gia_tri FROM cai_dat WHERE khoa='_da_nap_anh'", [], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    let (None, Ok(b)) = (da, std::fs::read(goc.join("thong_so.xlsx"))) else { return Ok(()) };
+    crate::tep::gan_anh(c, dl, &crate::anh_excel::doc(&b).0, true)?;
+    c.execute("INSERT OR REPLACE INTO cai_dat VALUES('_da_nap_anh','1')", []).map_err(|e| e.to_string())?;
     Ok(())
 }
 

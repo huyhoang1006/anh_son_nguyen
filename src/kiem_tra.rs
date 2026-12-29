@@ -87,3 +87,23 @@ fn tach_cot_thong_so() {
     }
     for (n, d) in dem { println!("{n}: {} mã, trước có thông số {}, nay {}", d.0, d.2, d.1) }
 }
+
+/// Ảnh trong tệp thông số phải về đúng mã; gắn lại lần nữa không bị nhân đôi; xóa hết thì tệp trên ổ đĩa cũng mất.
+#[test]
+fn anh_thiet_bi() {
+    let Some((mut c, _)) = kho_that() else { return };
+    let dl = std::env::temp_dir().join(format!("bgtd_{}", std::process::id()));
+    let b = std::fs::read("du_lieu_goc/thong_so.xlsx").unwrap();
+    let (ds, bo) = crate::anh_excel::doc(&b);
+    assert_eq!((ds.len(), bo), (41, 5)); // 41 ảnh có dòng (một ảnh bị chép hai lần), 5 ảnh ghép nhóm
+    crate::tep::gan_anh(&mut c, &dl, &ds, true).unwrap();
+    crate::tep::gan_anh(&mut c, &dl, &ds, true).unwrap();
+    let n = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+    println!("ảnh đã gắn: {}", n("SELECT count(*) FROM tep"));
+    assert_eq!(n("SELECT count(*) FROM tep t JOIN vat_tu v ON v.id=t.vat_tu_id WHERE v.ma='YBLX-ME/8104'"), 1);
+    assert_eq!(n("SELECT count(*) FROM (SELECT vat_tu_id FROM tep GROUP BY 1 HAVING count(*)>1)"), 0);
+    c.execute("DELETE FROM tep", []).unwrap();
+    crate::tep::don(&c, &dl).unwrap();
+    assert_eq!(std::fs::read_dir(crate::tep::thu_muc(&dl)).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(dl);
+}
