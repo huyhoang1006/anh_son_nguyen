@@ -1,0 +1,69 @@
+//! Kiểm tra trên dữ liệu thật trong du_lieu_goc (bỏ qua nếu thư mục này không có).
+
+use crate::{csdl, doc_excel, khop::Kho};
+use std::path::Path;
+
+fn kho_that() -> Option<(rusqlite::Connection, Kho)> {
+    let goc = Path::new("du_lieu_goc");
+    if !goc.join("bang_gia.xlsx").is_file() {
+        return None;
+    }
+    let mut c = csdl::mo(Path::new(":memory:")).unwrap();
+    csdl::nap_lan_dau(&mut c, goc).unwrap();
+    let k = csdl::tai_kho(&c).unwrap();
+    Some((c, k))
+}
+
+/// Các mã anh Sơn đã tự chọn trong báo giá MSB cũ phải được phần mềm chọn lại y hệt.
+#[test]
+fn chon_dung_nhu_bao_gia_cu() {
+    let Some((_, k)) = kho_that() else { return };
+    let b = doc_excel::doc_bieu(std::fs::read("du_lieu_goc/bao_gia_mau.xlsx").unwrap(), Some("BOM-MSB")).unwrap();
+    let mut n = 0;
+    for d in b.tu[0].dong.iter().filter(|d| d.mo_ta.contains("MCCB") || d.mo_ta.starts_with("ACB")) {
+        let r = k.tu_dien(&d.mo_ta, "", None);
+        assert_eq!(r.ma, d.ma, "{}", d.mo_ta);
+        assert!((r.don_gia.unwrap() - d.don_gia.unwrap()).abs() < 1000, "{} {:?} {:?}", d.mo_ta, r.don_gia, d.don_gia);
+        n += 1;
+    }
+    assert_eq!(n, 11);
+}
+
+#[test]
+fn doc_bieu_yeu_cau() {
+    let Some((_, k)) = kho_that() else { return };
+    let b = doc_excel::doc_bieu(std::fs::read("du_lieu_goc/bao_gia_mau.xlsx").unwrap(), None).unwrap();
+    assert_eq!(b.trang, "BAISHENG-PT");
+    assert_eq!(b.tu.len(), 25);
+    let mut da = std::collections::BTreeSet::new();
+    for d in b.tu.iter().flat_map(|t| &t.dong).filter(|d| !d.la_nhom) {
+        let r = k.tu_dien(&d.mo_ta, &d.ma, d.don_gia);
+        if da.insert(crate::khop::khoa(&d.mo_ta)) {
+            println!("{:<9} {:<48.48} | {:<60.60} | {:>12} | {}", r.trang_thai, d.mo_ta.replace('\n', " "), r.ma, r.don_gia.map(|x| x.to_string()).unwrap_or_default(), r.ly_do);
+        }
+    }
+}
+
+#[test]
+fn hieu_nhieu_cach_viet() {
+    let Some((_, k)) = kho_that() else { return };
+    for (mt, ma) in [
+        ("Aptomat khối 3 pha 100A 25kA", "NXM-125S/3300 100A"),
+        ("Áp tô mát tép 1 cực 20A 6kA", "NXB-63 1P C20 6kA"),
+        ("MCB 1P C16 10kA", "NXB-63H 1P C16 10kA"),
+        ("MCB 3P D32A 6kA", "NXB-63 3P D32 6kA"),
+        ("MCB 2P 100A 10kA", "NXB-125 2P C100"),
+        ("MCCB 4P 630A 50kA", "NXM-630S/4300B 630A"),
+        ("MCCB 3P 250AF/200AT 36kA", "NXM-250S/3300 200A"),
+        ("Khởi động từ 3P 32A 220V", "NXC-32 220V 50/60Hz"),
+        ("Rơ le nhiệt 7-10A", "NXR-25 7-10A"),
+        ("RCBO 1P+N 20A 30mA 6kA", "NXBLE-32 1P+N C20 30mA 6kA"),
+        ("ACB 3P 2500A 80kA kéo ra", "NXA32N25-MD3-AC220/230/240TP"),
+    ] {
+        assert_eq!(k.tu_dien(mt, "", None).ma, ma, "{mt}");
+    }
+    // Không được đoán bừa khi không có thông tin.
+    for mt in ["MCCB 3P", "Bộ điều khiển trung tâm XYZ", "MCCB 3P 100A 200kA", "Contactor 4P 25A"] {
+        assert_eq!(k.tu_dien(mt, "", None).don_gia, None, "{mt}");
+    }
+}

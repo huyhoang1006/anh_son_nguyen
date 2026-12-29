@@ -1,0 +1,640 @@
+//! Các đường dẫn mà giao diện gọi tới.
+
+use crate::cap_nhat;
+use crate::csdl;
+use crate::cua_so;
+use crate::doc_excel::{self, TepGia};
+use crate::khop::{self, Kho};
+use crate::tinh;
+use crate::xuat_excel;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use rusqlite::{params, Connection};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+
+pub struct App {
+    pub db: Mutex<Connection>,
+    pub kho: RwLock<Arc<Kho>>,
+    pub tat: tokio::sync::Notify,
+    pub lan_cuoi: AtomicI64,
+    /// Mã tiến trình của cửa sổ trình duyệt, 0 là không có.
+    pub cua_so: AtomicU32,
+    pub dl: std::path::PathBuf,
+}
+type S = State<Arc<App>>;
+
+pub struct Loi(StatusCode, String);
+type Kq<T = Json<Value>> = Result<T, Loi>;
+
+impl IntoResponse for Loi {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "loi": self.1 }))).into_response()
+    }
+}
+impl From<rusqlite::Error> for Loi {
+    fn from(e: rusqlite::Error) -> Self {
+        match e {
+            rusqlite::Error::QueryReturnedNoRows => Loi(StatusCode::NOT_FOUND, "Không tìm thấy, có thể mục này đã bị xóa".into()),
+            e if e.to_string().contains("UNIQUE") => Loi(StatusCode::CONFLICT, "Mục này đã có rồi".into()),
+            e => Loi(StatusCode::INTERNAL_SERVER_ERROR, format!("Lỗi cơ sở dữ liệu: {e}")),
+        }
+    }
+}
+fn sai(s: impl Into<String>) -> Loi {
+    Loi(StatusCode::BAD_REQUEST, s.into())
+}
+
+impl App {
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn kho(&self) -> Arc<Kho> {
+        self.kho.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    pub fn tai_lai(&self, c: &Connection) -> rusqlite::Result<()> {
+        let k = csdl::tai_kho(c)?;
+        *self.kho.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(k);
+        Ok(())
+    }
+}
+
+fn doc_bg(c: &Connection, id: i64) -> Kq {
+    let lt = csdl::doc_cai_dat(c)?["lam_tron"].as_i64().unwrap_or(1000);
+    Ok(Json(serde_json::to_value(tinh::doc(c, id, lt)?).map_err(|e| sai(e.to_string()))?))
+}
+/// Thao tác xong thì ghi giờ sửa và trả về trọn báo giá để giao diện vẽ lại.
+fn xong_bg(c: &Connection, id: i64) -> Kq {
+    c.execute("UPDATE bao_gia SET sua_luc=datetime('now','localtime') WHERE id=?", [id])?;
+    doc_bg(c, id)
+}
+fn can(n: usize) -> Kq {
+    if n == 0 { Err(rusqlite::Error::QueryReturnedNoRows.into()) } else { Ok(Json(json!({ "ok": true }))) }
+}
+fn bat_buoc(s: &str, ten: &str) -> Result<(), Loi> {
+    if s.trim().is_empty() { Err(sai(format!("Chưa nhập {ten}"))) } else { Ok(()) }
+}
+
+// ---------- Vật tư (bảng giá) ----------
+#[derive(Deserialize)]
+struct Tim { #[serde(default)] q: String, #[serde(default)] nhom: String, #[serde(default)] trang: usize }
+
+async fn vt_ds(State(a): S, Query(t): Query<Tim>) -> Json<Value> {
+    let k = a.kho();
+    let ds = k.tim(&t.q, &t.nhom);
+    let mut nhom: std::collections::BTreeMap<&str, usize> = Default::default();
+    for p in &k.sp { *nhom.entry(&p.nhom).or_default() += 1 }
+    let dong: Vec<Value> = ds.iter().skip(t.trang * 100).take(100)
+        .map(|p| json!({"id":p.id,"nhom":p.nhom,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"quy_cach":p.quy_cach})).collect();
+    Json(json!({ "tong": ds.len(), "dong": dong, "nhom": nhom }))
+}
+
+#[derive(Deserialize)]
+struct VatTu { ma: String, #[serde(default)] nhom: String, #[serde(default)] sku: String, #[serde(default)] hang: String, #[serde(default)] don_vi: String, gia: i64, #[serde(default)] quy_cach: String }
+impl VatTu {
+    fn kiem(&self) -> Result<(), Loi> {
+        bat_buoc(&self.ma, "mã hàng")?;
+        if self.gia < 0 { return Err(sai("Giá không được âm")) }
+        Ok(())
+    }
+}
+async fn vt_them(State(a): S, Json(v): Json<VatTu>) -> Kq {
+    v.kiem()?;
+    let c = a.db();
+    c.execute("INSERT INTO vat_tu(nhom,sku,ma,hang,don_vi,gia,quy_cach) VALUES(?,?,?,?,?,?,?)", params![v.nhom.trim(), v.sku.trim(), v.ma.trim(), v.hang.trim(), v.don_vi.trim(), v.gia, v.quy_cach.trim()])?;
+    let id = c.last_insert_rowid();
+    a.tai_lai(&c)?;
+    Ok(Json(json!({ "id": id })))
+}
+async fn vt_sua(State(a): S, Path(id): Path<i64>, Json(v): Json<VatTu>) -> Kq {
+    v.kiem()?;
+    let c = a.db();
+    let n = c.execute("UPDATE vat_tu SET nhom=?,sku=?,ma=?,hang=?,don_vi=?,gia=?,quy_cach=?,cap_nhat=datetime('now','localtime') WHERE id=?",
+        params![v.nhom.trim(), v.sku.trim(), v.ma.trim(), v.hang.trim(), v.don_vi.trim(), v.gia, v.quy_cach.trim(), id])?;
+    a.tai_lai(&c)?;
+    can(n)
+}
+async fn vt_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
+    let c = a.db();
+    let n = c.execute("DELETE FROM vat_tu WHERE id=?", [id])?;
+    a.tai_lai(&c)?;
+    can(n)
+}
+
+/// Gom các phần của biểu mẫu gửi lên: tệp và các ô chữ.
+async fn gom(mut m: Multipart) -> Result<(Vec<u8>, String, HashMap<String, String>), Loi> {
+    let (mut tep, mut ten, mut o) = (vec![], String::new(), HashMap::new());
+    while let Some(f) = m.next_field().await.map_err(|_| sai("Không nhận được tệp"))? {
+        let k = f.name().unwrap_or("").to_string();
+        if k == "tep" {
+            ten = f.file_name().unwrap_or("").to_string();
+            tep = f.bytes().await.map_err(|_| sai("Tệp quá lớn hoặc bị ngắt giữa chừng"))?.to_vec();
+        } else {
+            o.insert(k, f.text().await.unwrap_or_default());
+        }
+    }
+    if tep.is_empty() { Err(sai("Chưa chọn tệp")) } else { Ok((tep, ten, o)) }
+}
+
+async fn vt_nhap(State(a): S, m: Multipart) -> Kq {
+    let (tep, _, o) = gom(m).await?;
+    let lay = |k: &str| o.get(k).map(|s| s.trim().to_string()).unwrap_or_default();
+    let ghi = lay("ghi") == "1";
+    let d = doc_excel::doc_tep_gia(tep).map_err(sai)?;
+    let mut c = a.db();
+    let tk = match d {
+        TepGia::BangGia(ds) => {
+            let hang = lay("hang");
+            bat_buoc(&hang, "hãng sản xuất")?;
+            let hs = doc_excel::doc_so(&lay("he_so")).filter(|x| *x > 0.0).ok_or_else(|| sai("Hệ số giá phải lớn hơn 0"))?;
+            csdl::nhap_bang_gia(&mut c, &ds, &hang, hs, lay("xoa_thieu") == "1", ghi)?
+        }
+        TepGia::ThongSo(ds) => csdl::nhap_thong_so(&mut c, &ds, ghi)?,
+    };
+    if ghi { a.tai_lai(&c)? }
+    Ok(Json(serde_json::to_value(tk).unwrap()))
+}
+
+// ---------- Khách hàng ----------
+#[derive(Deserialize)]
+struct Khach { ten: String, #[serde(default)] dai_dien: String, #[serde(default)] dia_chi: String, #[serde(default)] email: String, #[serde(default)] sdt: String, #[serde(default)] mst: String, #[serde(default)] ghi_chu: String }
+async fn kh_ds(State(a): S) -> Kq {
+    let c = a.db();
+    let ds: Vec<Value> = c.prepare("SELECT id,ten,dai_dien,dia_chi,email,sdt,mst,ghi_chu FROM khach_hang ORDER BY ten COLLATE NOCASE")?
+        .query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"ten":r.get::<_,String>(1)?,"dai_dien":r.get::<_,String>(2)?,"dia_chi":r.get::<_,String>(3)?,"email":r.get::<_,String>(4)?,"sdt":r.get::<_,String>(5)?,"mst":r.get::<_,String>(6)?,"ghi_chu":r.get::<_,String>(7)?})))?.collect::<Result<_, _>>()?;
+    Ok(Json(json!(ds)))
+}
+async fn kh_them(State(a): S, Json(k): Json<Khach>) -> Kq {
+    bat_buoc(&k.ten, "tên khách hàng")?;
+    let c = a.db();
+    c.execute("INSERT INTO khach_hang(ten,dai_dien,dia_chi,email,sdt,mst,ghi_chu) VALUES(?,?,?,?,?,?,?)", params![k.ten.trim(), k.dai_dien, k.dia_chi, k.email, k.sdt, k.mst, k.ghi_chu])?;
+    Ok(Json(json!({ "id": c.last_insert_rowid() })))
+}
+async fn kh_sua(State(a): S, Path(id): Path<i64>, Json(k): Json<Khach>) -> Kq {
+    bat_buoc(&k.ten, "tên khách hàng")?;
+    can(a.db().execute("UPDATE khach_hang SET ten=?,dai_dien=?,dia_chi=?,email=?,sdt=?,mst=?,ghi_chu=? WHERE id=?", params![k.ten.trim(), k.dai_dien, k.dia_chi, k.email, k.sdt, k.mst, k.ghi_chu, id])?)
+}
+async fn kh_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
+    can(a.db().execute("DELETE FROM khach_hang WHERE id=?", [id])?)
+}
+
+// ---------- Ghi nhớ ----------
+#[derive(Deserialize)]
+struct Nho { mo_ta: String, #[serde(default)] ma: String, #[serde(default)] hang: String, gia: Option<i64> }
+async fn gn_ds(State(a): S) -> Kq {
+    let k = a.kho();
+    let c = a.db();
+    let ds: Vec<Value> = c.prepare("SELECT id,mo_ta,ma,hang,gia FROM ghi_nho ORDER BY khoa")?.query_map([], |r| {
+        let ma: String = r.get(2)?;
+        let bg = k.gia_theo_ma(&ma).map(|x| x.0);
+        Ok(json!({"id":r.get::<_,i64>(0)?,"mo_ta":r.get::<_,String>(1)?,"ma":ma,"hang":r.get::<_,String>(3)?,"gia":r.get::<_,Option<i64>>(4)?,"gia_bang":bg}))
+    })?.collect::<Result<_, _>>()?;
+    Ok(Json(json!(ds)))
+}
+async fn gn_them(State(a): S, Json(n): Json<Nho>) -> Kq {
+    bat_buoc(&n.mo_ta, "mô tả thiết bị")?;
+    let c = a.db();
+    csdl::luu_ghi_nho(&c, &n.mo_ta, &n.ma, &n.hang, n.gia)?;
+    a.tai_lai(&c)?;
+    Ok(Json(json!({ "ok": true })))
+}
+async fn gn_sua(State(a): S, Path(id): Path<i64>, Json(n): Json<Nho>) -> Kq {
+    bat_buoc(&n.mo_ta, "mô tả thiết bị")?;
+    let c = a.db();
+    let k = c.execute("UPDATE ghi_nho SET khoa=?,mo_ta=?,ma=?,hang=?,gia=? WHERE id=?", params![khop::khoa(&n.mo_ta), n.mo_ta.trim(), n.ma.trim(), n.hang.trim(), n.gia, id])?;
+    a.tai_lai(&c)?;
+    can(k)
+}
+async fn gn_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
+    let c = a.db();
+    let n = c.execute("DELETE FROM ghi_nho WHERE id=?", [id])?;
+    a.tai_lai(&c)?;
+    can(n)
+}
+
+// ---------- Báo giá ----------
+#[derive(Deserialize)]
+struct BaoGiaSua { so: String, tieu_de: String, ngay: String, khach: Value, he_so: f64, vat: f64, trang_thai: String, #[serde(default)] ghi_chu: String }
+impl BaoGiaSua {
+    fn kiem(&self) -> Result<(), Loi> {
+        bat_buoc(&self.so, "số báo giá")?;
+        if chrono::NaiveDate::parse_from_str(&self.ngay, "%Y-%m-%d").is_err() { return Err(sai("Ngày không hợp lệ")) }
+        if !(self.he_so > 0.0 && self.he_so < 100.0) { return Err(sai("Hệ số giá bán phải lớn hơn 0")) }
+        if !(0.0..=100.0).contains(&self.vat) { return Err(sai("Thuế VAT phải từ 0 đến 100")) }
+        if !["nhap", "da_gui", "chot", "truot"].contains(&self.trang_thai.as_str()) { return Err(sai("Trạng thái không hợp lệ")) }
+        Ok(())
+    }
+}
+async fn bg_ds(State(a): S) -> Kq {
+    let c = a.db();
+    let lt = csdl::doc_cai_dat(&c)?["lam_tron"].as_i64().unwrap_or(1000);
+    let ids: Vec<(i64, String)> = c.prepare("SELECT id,sua_luc FROM bao_gia ORDER BY id DESC")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let mut ds = vec![];
+    for (id, sua) in ids {
+        let b = tinh::doc(&c, id, lt)?;
+        ds.push(json!({"id":id,"so":b.so,"tieu_de":b.tieu_de,"ngay":b.ngay,"khach":b.khach["ten"],"trang_thai":b.trang_thai,"so_tu":b.tu.len(),"tong_cong":b.tong_cong,"thieu":b.thieu,"can_kiem":b.can_kiem,"sua_luc":sua}));
+    }
+    Ok(Json(json!(ds)))
+}
+fn tao_bg(c: &Connection, tieu_de: &str) -> Result<i64, Loi> {
+    let cd = csdl::doc_cai_dat(c)?;
+    let n: i64 = c.query_row("SELECT COALESCE(MAX(id),0)+1 FROM bao_gia", [], |r| r.get(0))?;
+    let so = format!("{}{n:03}", cd["tien_to_so"].as_str().unwrap_or("BG-"));
+    c.execute("INSERT INTO bao_gia(so,tieu_de,ngay,he_so,vat) VALUES(?,?,date('now','localtime'),?,?)", params![so, tieu_de, cd["he_so"].as_f64().unwrap_or(1.6), cd["vat"].as_f64().unwrap_or(8.0)])?;
+    Ok(c.last_insert_rowid())
+}
+async fn bg_them(State(a): S) -> Kq {
+    let c = a.db();
+    let id = tao_bg(&c, "BIỂU CHI TIẾT VẬT TƯ THIẾT BỊ TỦ ĐIỆN")?;
+    c.execute("INSERT INTO tu_dien(bao_gia_id,thu_tu,ten) VALUES(?,1,'Tủ điện 1')", [id])?;
+    Ok(Json(json!({ "id": id })))
+}
+async fn bg_xem(State(a): S, Path(id): Path<i64>) -> Kq {
+    doc_bg(&a.db(), id)
+}
+async fn bg_sua(State(a): S, Path(id): Path<i64>, Json(b): Json<BaoGiaSua>) -> Kq {
+    b.kiem()?;
+    let c = a.db();
+    let _ = can(c.execute("UPDATE bao_gia SET so=?,tieu_de=?,ngay=?,khach=?,he_so=?,vat=?,trang_thai=?,ghi_chu=? WHERE id=?", params![b.so.trim(), b.tieu_de.trim(), b.ngay, b.khach.to_string(), b.he_so, b.vat, b.trang_thai, b.ghi_chu, id])?)?;
+    xong_bg(&c, id)
+}
+async fn bg_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
+    can(a.db().execute("DELETE FROM bao_gia WHERE id=?", [id])?)
+}
+fn chep_tu(c: &Connection, tu: i64, bg: i64, thu_tu: i64, hau_to: &str) -> rusqlite::Result<()> {
+    c.execute("INSERT INTO tu_dien(bao_gia_id,thu_tu,ten,ma,hang,don_vi,so_luong,he_so,ghi_chu) SELECT ?,?,ten||?,ma,hang,don_vi,so_luong,he_so,ghi_chu FROM tu_dien WHERE id=?", params![bg, thu_tu, hau_to, tu])?;
+    let moi = c.last_insert_rowid();
+    c.execute("INSERT INTO dong(tu_id,thu_tu,la_nhom,mo_ta,khoa,ma,hang,don_vi,so_luong,don_gia,trang_thai,ly_do,ghi_chu) SELECT ?,thu_tu,la_nhom,mo_ta,khoa,ma,hang,don_vi,so_luong,don_gia,trang_thai,ly_do,ghi_chu FROM dong WHERE tu_id=? ORDER BY thu_tu,id", params![moi, tu])?;
+    Ok(())
+}
+async fn bg_chep(State(a): S, Path(id): Path<i64>) -> Kq {
+    let mut c = a.db();
+    let tx = c.transaction()?;
+    let moi = tao_bg(&tx, "")?;
+    let _ = can(tx.execute("UPDATE bao_gia SET (tieu_de,khach,he_so,vat,ghi_chu)=(SELECT tieu_de,khach,he_so,vat,ghi_chu FROM bao_gia WHERE id=?1) WHERE id=?2 AND EXISTS(SELECT 1 FROM bao_gia WHERE id=?1)", params![id, moi])?)?;
+    let tu: Vec<(i64, i64)> = tx.prepare("SELECT id,thu_tu FROM tu_dien WHERE bao_gia_id=? ORDER BY thu_tu,id")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (t, tt) in tu { chep_tu(&tx, t, moi, tt, "")? }
+    tx.commit()?;
+    Ok(Json(json!({ "id": moi })))
+}
+/// Tạo báo giá từ biểu yêu cầu của khách và tự điền mã, giá.
+async fn bg_nhap(State(a): S, m: Multipart) -> Kq {
+    let (tep, _, o) = gom(m).await?;
+    let mut trang = o.get("trang").filter(|s| !s.is_empty()).cloned();
+    if trang.is_none() {
+        let ds = doc_excel::cac_trang_bieu(tep.clone()).map_err(sai)?;
+        let hien: Vec<_> = ds.iter().filter(|x| x.1).collect();
+        trang = match (hien.len(), ds.len()) {
+            (1, _) => Some(hien[0].0.clone()),
+            (_, 0) => return Err(sai("Không tìm thấy bảng vật tư. Bảng cần có dòng tiêu đề với cột tên thiết bị và cột số lượng.")),
+            (_, 1) => Some(ds[0].0.clone()),
+            _ => return Ok(Json(json!({ "chon_trang": ds.iter().map(|x| json!({"ten": x.0, "an": !x.1})).collect::<Vec<_>>() }))),
+        };
+    }
+    let b = doc_excel::doc_bieu(tep, trang.as_deref()).map_err(sai)?;
+    let kho = a.kho();
+    let mut c = a.db();
+    let tx = c.transaction()?;
+    let id = tao_bg(&tx, if b.tieu_de.is_empty() { "BIỂU CHI TIẾT VẬT TƯ THIẾT BỊ" } else { &b.tieu_de })?;
+    for (i, t) in b.tu.iter().enumerate() {
+        tx.execute("INSERT INTO tu_dien(bao_gia_id,thu_tu,ten,ma,hang,don_vi,so_luong) VALUES(?,?,?,?,?,?,?)", params![id, i as i64 + 1, t.ten, t.ma, t.hang, t.don_vi, t.so_luong])?;
+        let tu = tx.last_insert_rowid();
+        let mut st = tx.prepare_cached("INSERT INTO dong(tu_id,thu_tu,la_nhom,mo_ta,khoa,ma,hang,don_vi,so_luong,don_gia,trang_thai,ly_do,ghi_chu) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+        for (j, d) in t.dong.iter().enumerate() {
+            let k = if d.la_nhom { Default::default() } else { kho.tu_dien(&d.mo_ta, &d.ma, d.don_gia) };
+            let hang = if k.hang.is_empty() { &d.hang } else { &k.hang };
+            st.execute(params![tu, j as i64 + 1, d.la_nhom, d.mo_ta, khop::khoa(&d.mo_ta), k.ma, hang, d.don_vi, d.so_luong, k.don_gia, k.trang_thai, k.ly_do, d.ghi_chu])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Json(json!({ "id": id })))
+}
+/// Lấy lại giá mới nhất theo bảng giá cho các mã đang dùng; đồng thời dò lại các dòng chưa có giá.
+async fn bg_cap_nhat_gia(State(a): S, Path(id): Path<i64>) -> Kq {
+    let kho = a.kho();
+    let mut c = a.db();
+    let tx = c.transaction()?;
+    let ds: Vec<(i64, String, String, Option<i64>)> = tx.prepare("SELECT d.id,d.mo_ta,d.ma,d.don_gia FROM dong d JOIN tu_dien t ON t.id=d.tu_id WHERE t.bao_gia_id=? AND d.la_nhom=0")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    let mut doi = 0;
+    for (did, mo_ta, ma, gia) in ds {
+        if let Some((g, _)) = kho.gia_theo_ma(&ma) {
+            if gia != Some(g) {
+                doi += 1;
+                tx.execute("UPDATE dong SET don_gia=? WHERE id=?", params![g, did])?;
+            }
+        } else if gia.is_none() {
+            let k = kho.tu_dien(&mo_ta, &ma, None);
+            if k.don_gia.is_some() {
+                doi += 1;
+                tx.execute("UPDATE dong SET ma=?,hang=?,don_gia=?,trang_thai=?,ly_do=? WHERE id=?", params![k.ma, k.hang, k.don_gia, k.trang_thai, k.ly_do, did])?;
+            }
+        }
+    }
+    tx.commit()?;
+    let mut v = xong_bg(&c, id)?;
+    v.0["so_dong_doi"] = json!(doi);
+    Ok(v)
+}
+
+#[derive(Deserialize)]
+struct Xuat { #[serde(default)] kieu: String, #[serde(default)] dau: String }
+async fn bg_xuat(State(a): S, Path(id): Path<i64>, Query(x): Query<Xuat>) -> Kq<Response> {
+    let c = a.db();
+    let cd = csdl::doc_cai_dat(&c)?;
+    let bg = tinh::doc(&c, id, cd["lam_tron"].as_i64().unwrap_or(1000))?;
+    let hinh = |t: &str| c.query_row("SELECT du_lieu FROM hinh WHERE ten=?", [t], |r| r.get::<_, Vec<u8>>(0)).ok();
+    let noi_bo = x.kieu == "noi_bo";
+    let (qr, dk, dt) = (hinh("qr"), if x.dau == "1" && !noi_bo { hinh("dau_ky") } else { None }, hinh("dau_trang"));
+    let b = xuat_excel::xuat(&bg, &cd, &xuat_excel::TuyChon { noi_bo, qr: qr.as_deref(), dau_ky: dk.as_deref(), dau_trang: dt.as_deref() })
+        .map_err(|e| Loi(StatusCode::INTERNAL_SERVER_ERROR, format!("Không tạo được tệp Excel: {e}")))?;
+    let ten: String = khop::bo_dau(&format!("{} {}", bg.so, bg.khach["ten"].as_str().unwrap_or(""))).chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
+    let ten = format!("Bao_gia_{}{}.xlsx", ten.trim_matches('_'), if noi_bo { "_NOI_BO" } else { "" });
+    Ok(([(header::CONTENT_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ten}\""))], b).into_response())
+}
+
+// ---------- Tủ ----------
+#[derive(Deserialize)]
+struct TuSua { ten: String, #[serde(default)] ma: String, #[serde(default)] hang: String, #[serde(default)] don_vi: String, so_luong: f64, he_so: Option<f64>, #[serde(default)] ghi_chu: String }
+impl TuSua {
+    fn kiem(&self) -> Result<(), Loi> {
+        bat_buoc(&self.ten, "tên tủ")?;
+        if self.so_luong < 0.0 { return Err(sai("Số lượng không được âm")) }
+        if self.he_so.is_some_and(|h| !(h > 0.0 && h < 100.0)) { return Err(sai("Hệ số giá bán phải lớn hơn 0")) }
+        Ok(())
+    }
+}
+fn bg_cua_tu(c: &Connection, tu: i64) -> rusqlite::Result<i64> {
+    c.query_row("SELECT bao_gia_id FROM tu_dien WHERE id=?", [tu], |r| r.get(0))
+}
+async fn tu_them(State(a): S, Path(bg): Path<i64>, Json(t): Json<TuSua>) -> Kq {
+    t.kiem()?;
+    let c = a.db();
+    c.query_row("SELECT 1 FROM bao_gia WHERE id=?", [bg], |_| Ok(()))?;
+    c.execute("INSERT INTO tu_dien(bao_gia_id,thu_tu,ten,ma,hang,don_vi,so_luong,he_so,ghi_chu) VALUES(?1,(SELECT COALESCE(MAX(thu_tu),0)+1 FROM tu_dien WHERE bao_gia_id=?1),?2,?3,?4,?5,?6,?7,?8)", params![bg, t.ten.trim(), t.ma, t.hang, t.don_vi, t.so_luong, t.he_so, t.ghi_chu])?;
+    xong_bg(&c, bg)
+}
+async fn tu_sua(State(a): S, Path(id): Path<i64>, Json(t): Json<TuSua>) -> Kq {
+    t.kiem()?;
+    let c = a.db();
+    let bg = bg_cua_tu(&c, id)?;
+    c.execute("UPDATE tu_dien SET ten=?,ma=?,hang=?,don_vi=?,so_luong=?,he_so=?,ghi_chu=? WHERE id=?", params![t.ten.trim(), t.ma, t.hang, t.don_vi, t.so_luong, t.he_so, t.ghi_chu, id])?;
+    xong_bg(&c, bg)
+}
+async fn tu_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
+    let c = a.db();
+    let bg = bg_cua_tu(&c, id)?;
+    c.execute("DELETE FROM tu_dien WHERE id=?", [id])?;
+    xong_bg(&c, bg)
+}
+async fn tu_chep(State(a): S, Path(id): Path<i64>) -> Kq {
+    let mut c = a.db();
+    let bg = bg_cua_tu(&c, id)?;
+    let tx = c.transaction()?;
+    let tt: i64 = tx.query_row("SELECT thu_tu FROM tu_dien WHERE id=?", [id], |r| r.get(0))?;
+    tx.execute("UPDATE tu_dien SET thu_tu=thu_tu+1 WHERE bao_gia_id=? AND thu_tu>?", params![bg, tt])?;
+    chep_tu(&tx, id, bg, tt + 1, " (bản sao)")?;
+    tx.commit()?;
+    xong_bg(&c, bg)
+}
+#[derive(Deserialize)]
+struct Chuyen { len: bool }
+/// Đổi chỗ với mục liền trước hoặc liền sau. Tên bảng và cột cha là hằng số trong mã, không lấy từ bên ngoài.
+fn doi_cho(c: &mut Connection, bang: &str, cha: &str, id: i64, len: bool) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    let p: i64 = tx.query_row(&format!("SELECT {cha} FROM {bang} WHERE id=?"), [id], |r| r.get(0))?;
+    let mut ds: Vec<i64> = tx.prepare(&format!("SELECT id FROM {bang} WHERE {cha}=? ORDER BY thu_tu,id"))?.query_map([p], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let i = ds.iter().position(|x| *x == id).unwrap_or(0);
+    let j = if len { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < ds.len()) };
+    if let Some(j) = j {
+        ds.swap(i, j);
+        for (k, x) in ds.iter().enumerate() {
+            tx.execute(&format!("UPDATE {bang} SET thu_tu=? WHERE id=?"), params![k as i64 + 1, x])?;
+        }
+    }
+    tx.commit()
+}
+async fn tu_chuyen(State(a): S, Path(id): Path<i64>, Json(x): Json<Chuyen>) -> Kq {
+    let mut c = a.db();
+    let bg = bg_cua_tu(&c, id)?;
+    doi_cho(&mut c, "tu_dien", "bao_gia_id", id, x.len)?;
+    xong_bg(&c, bg)
+}
+
+// ---------- Dòng vật tư ----------
+#[derive(Deserialize)]
+struct DongSua {
+    #[serde(default)] la_nhom: bool, mo_ta: String, #[serde(default)] ma: String, #[serde(default)] hang: String, #[serde(default)] don_vi: String,
+    #[serde(default)] so_luong: f64, don_gia: Option<i64>, #[serde(default)] ghi_chu: String,
+    /// Áp dụng mã và giá cho mọi dòng cùng mô tả trong báo giá.
+    #[serde(default)] ap_dung: bool,
+    /// Ghi nhớ mã và giá cho các báo giá sau.
+    #[serde(default)] nho: bool,
+    /// Thêm mới mà để máy tự dò mã.
+    #[serde(default)] tu_do: bool,
+    #[serde(default)] sau: Option<i64>,
+}
+impl DongSua {
+    fn kiem(&self) -> Result<(), Loi> {
+        bat_buoc(&self.mo_ta, "mô tả")?;
+        if self.so_luong < 0.0 { return Err(sai("Số lượng không được âm")) }
+        if self.don_gia.is_some_and(|g| g < 0) { return Err(sai("Đơn giá không được âm")) }
+        Ok(())
+    }
+}
+fn tu_cua_dong(c: &Connection, id: i64) -> rusqlite::Result<(i64, i64)> {
+    c.query_row("SELECT t.id,t.bao_gia_id FROM dong d JOIN tu_dien t ON t.id=d.tu_id WHERE d.id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+}
+async fn dong_them(State(a): S, Path(tu): Path<i64>, Json(d): Json<DongSua>) -> Kq {
+    d.kiem()?;
+    let kho = a.kho();
+    let mut c = a.db();
+    let bg = bg_cua_tu(&c, tu)?;
+    let k = if d.la_nhom { Default::default() } else if d.tu_do && d.ma.trim().is_empty() && d.don_gia.is_none() { kho.tu_dien(&d.mo_ta, "", None) } else {
+        khop::KetQua { ma: d.ma.trim().into(), hang: d.hang.clone(), don_gia: d.don_gia, trang_thai: if d.don_gia.is_some() { "tay" } else { "chua" }.into(), ly_do: String::new() }
+    };
+    let tx = c.transaction()?;
+    let tt: i64 = match d.sau {
+        Some(s) => tx.query_row("SELECT thu_tu FROM dong WHERE id=? AND tu_id=?", [s, tu], |r| r.get(0))?,
+        None => tx.query_row("SELECT COALESCE(MAX(thu_tu),0) FROM dong WHERE tu_id=?", [tu], |r| r.get(0))?,
+    };
+    tx.execute("UPDATE dong SET thu_tu=thu_tu+1 WHERE tu_id=? AND thu_tu>?", params![tu, tt])?;
+    tx.execute("INSERT INTO dong(tu_id,thu_tu,la_nhom,mo_ta,khoa,ma,hang,don_vi,so_luong,don_gia,trang_thai,ly_do,ghi_chu) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![tu, tt + 1, d.la_nhom, d.mo_ta.trim(), khop::khoa(&d.mo_ta), k.ma, if k.hang.is_empty() { d.hang.clone() } else { k.hang }, d.don_vi, d.so_luong, k.don_gia, k.trang_thai, k.ly_do, d.ghi_chu])?;
+    if d.nho && !d.la_nhom { csdl::luu_ghi_nho(&tx, &d.mo_ta, &d.ma, &d.hang, d.don_gia)? }
+    tx.commit()?;
+    if d.nho { a.tai_lai(&c)? }
+    xong_bg(&c, bg)
+}
+async fn dong_sua(State(a): S, Path(id): Path<i64>, Json(d): Json<DongSua>) -> Kq {
+    d.kiem()?;
+    let mut c = a.db();
+    let (_, bg) = tu_cua_dong(&c, id)?;
+    let khoa = khop::khoa(&d.mo_ta);
+    let tx = c.transaction()?;
+    let (ma0, gia0, hang0): (String, Option<i64>, String) = tx.query_row("SELECT ma,don_gia,hang FROM dong WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    tx.execute("UPDATE dong SET mo_ta=?,khoa=?,ma=?,hang=?,don_vi=?,so_luong=?,don_gia=?,ghi_chu=? WHERE id=?", params![d.mo_ta.trim(), khoa, d.ma.trim(), d.hang.trim(), d.don_vi.trim(), d.so_luong, d.don_gia, d.ghi_chu.trim(), id])?;
+    let doi = ma0 != d.ma.trim() || gia0 != d.don_gia || hang0 != d.hang.trim();
+    let tt = if d.don_gia.is_some() { "tay" } else { "chua" };
+    if doi || d.ap_dung || d.nho {
+        tx.execute("UPDATE dong SET trang_thai=?,ly_do='' WHERE id=?", params![tt, id])?;
+    }
+    if d.ap_dung {
+        tx.execute("UPDATE dong SET ma=?,hang=?,don_gia=?,trang_thai=?,ly_do='' WHERE khoa=? AND la_nhom=0 AND tu_id IN (SELECT id FROM tu_dien WHERE bao_gia_id=?)", params![d.ma.trim(), d.hang.trim(), d.don_gia, tt, khoa, bg])?;
+    }
+    if d.nho { csdl::luu_ghi_nho(&tx, &d.mo_ta, &d.ma, &d.hang, d.don_gia)? }
+    tx.commit()?;
+    if d.nho { a.tai_lai(&c)? }
+    xong_bg(&c, bg)
+}
+async fn dong_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
+    let c = a.db();
+    let (_, bg) = tu_cua_dong(&c, id)?;
+    c.execute("DELETE FROM dong WHERE id=?", [id])?;
+    xong_bg(&c, bg)
+}
+async fn dong_chuyen(State(a): S, Path(id): Path<i64>, Json(x): Json<Chuyen>) -> Kq {
+    let mut c = a.db();
+    let (_, bg) = tu_cua_dong(&c, id)?;
+    doi_cho(&mut c, "dong", "tu_id", id, x.len)?;
+    xong_bg(&c, bg)
+}
+
+#[derive(Deserialize)]
+struct MoTa { #[serde(default)] mo_ta: String, #[serde(default)] q: String }
+async fn goi_y(State(a): S, Query(m): Query<MoTa>) -> Json<Value> {
+    let k = a.kho();
+    if m.q.trim().is_empty() {
+        return Json(json!({ "ds": k.goi_y(&m.mo_ta), "ket_qua": k.tu_dien(&m.mo_ta, "", None) }));
+    }
+    let ds: Vec<_> = k.tim(&m.q, "").into_iter().take(60).map(|p| json!({"ma":p.ma,"hang":p.hang,"gia":p.gia,"nhom":p.nhom,"quy_cach":p.quy_cach})).collect();
+    Json(json!({ "ds": ds }))
+}
+
+// ---------- Cài đặt ----------
+async fn cd_xem(State(a): S) -> Kq {
+    let c = a.db();
+    let mut v = csdl::doc_cai_dat(&c)?;
+    let h: Vec<String> = c.prepare("SELECT ten FROM hinh")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    v["hinh"] = json!(h);
+    Ok(Json(v))
+}
+async fn cd_sua(State(a): S, Json(v): Json<Value>) -> Kq {
+    let so = |k: &str| v.get(k).map(|x| x.as_f64().unwrap_or(-1.0));
+    if so("he_so").is_some_and(|x| !(x > 0.0 && x < 100.0)) { return Err(sai("Hệ số giá bán phải lớn hơn 0")) }
+    if so("vat").is_some_and(|x| !(0.0..=100.0).contains(&x)) { return Err(sai("Thuế VAT phải từ 0 đến 100")) }
+    if so("lam_tron").is_some_and(|x| ![1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0].contains(&x)) { return Err(sai("Mức làm tròn không hợp lệ")) }
+    let c = a.db();
+    csdl::ghi_cai_dat(&c, &v)?;
+    a.tai_lai(&c)?;
+    Ok(Json(json!({ "ok": true })))
+}
+fn ten_hinh(t: &str) -> Result<(), Loi> {
+    if ["qr", "dau_ky", "dau_trang"].contains(&t) { Ok(()) } else { Err(sai("Tên hình không hợp lệ")) }
+}
+async fn hinh_xem(State(a): S, Path(t): Path<String>) -> Kq<Response> {
+    let b: Vec<u8> = a.db().query_row("SELECT du_lieu FROM hinh WHERE ten=?", [t], |r| r.get(0))?;
+    let kieu = if b.starts_with(&[0xff, 0xd8]) { "image/jpeg" } else { "image/png" };
+    Ok(([(header::CONTENT_TYPE, kieu)], b).into_response())
+}
+async fn hinh_sua(State(a): S, Path(t): Path<String>, m: Multipart) -> Kq {
+    ten_hinh(&t)?;
+    let (b, _, _) = gom(m).await?;
+    if !(b.starts_with(&[0x89, b'P', b'N', b'G']) || b.starts_with(&[0xff, 0xd8])) || rust_xlsxwriter::Image::new_from_buffer(&b).is_err() { return Err(sai("Hãy chọn ảnh PNG hoặc JPG")) }
+    a.db().execute("INSERT OR REPLACE INTO hinh VALUES(?,?)", params![t, b])?;
+    Ok(Json(json!({ "ok": true })))
+}
+async fn hinh_xoa(State(a): S, Path(t): Path<String>) -> Kq {
+    can(a.db().execute("DELETE FROM hinh WHERE ten=?", [t])?)
+}
+
+// ---------- Cập nhật phần mềm ----------
+async fn cho_xong<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, Loi> {
+    tokio::task::spawn_blocking(f).await.map_err(|_| "Có lỗi bất ngờ khi cập nhật".to_string()).and_then(|x| x).map_err(|e| Loi(StatusCode::BAD_GATEWAY, e))
+}
+async fn cn_xem() -> Kq {
+    let m = cho_xong(cap_nhat::kiem_tra).await?;
+    Ok(Json(json!({ "ban_nay": cap_nhat::BAN_NAY, "ban_moi": m })))
+}
+async fn cn_cai(State(a): S) -> Kq {
+    let b = a.clone();
+    let m = cho_xong(move || {
+        let m = cap_nhat::kiem_tra()?.ok_or("Phần mềm đang là bản mới nhất")?;
+        let p = cap_nhat::tai_bo_cai(&m, &b.dl)?;
+        // Chép dữ liệu ra một tệp riêng trước khi thay phần mềm.
+        let sao = b.dl.join("du_lieu_truoc_cap_nhat.db");
+        let _ = std::fs::remove_file(&sao);
+        b.db().execute("VACUUM INTO ?", [sao.to_string_lossy()]).map_err(|e| format!("Không sao lưu được dữ liệu nên chưa cập nhật: {e}"))?;
+        cap_nhat::chay_bo_cai(&p)?;
+        Ok(m)
+    }).await?;
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        cua_so::dong(&a);
+    });
+    Ok(Json(json!({ "phien_ban": m.phien_ban })))
+}
+
+async fn thoat(State(a): S) -> Json<Value> {
+    a.tat.notify_one();
+    Json(json!({ "ok": true }))
+}
+
+/// Chỉ nhận yêu cầu từ chính cửa sổ phần mềm, để trang web khác mở trong trình duyệt không gọi được vào đây.
+async fn chan_ngoai(State(a): S, h: HeaderMap, r: Request, next: Next) -> Response {
+    a.lan_cuoi.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+    let host = h.get(header::HOST).and_then(|x| x.to_str().ok()).unwrap_or("");
+    let ten = host.rsplit_once(':').map_or(host, |x| x.0);
+    let goc_dung = h.get(header::ORIGIN).is_none_or(|o| o.to_str().is_ok_and(|o| o == format!("http://{host}")));
+    if !["127.0.0.1", "localhost"].contains(&ten) || (r.method() != Method::GET && !goc_dung) {
+        return Loi(StatusCode::FORBIDDEN, "Yêu cầu bị từ chối".into()).into_response();
+    }
+    let mut p = next.run(r).await;
+    p.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    p
+}
+
+pub fn duong_dan(a: Arc<App>) -> Router {
+    Router::new()
+        .route("/", get(|| async { Html(include_str!("../static/index.html")) }))
+        .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../static/app.js")) }))
+        .route("/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../static/style.css")) }))
+        .route("/bieu_tuong.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../static/bieu_tuong.png").as_slice()) }))
+        .route("/logo.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../static/logo.png").as_slice()) }))
+        .route("/api/suc-khoe", get(|| async { Json(json!({ "ung_dung": "bao_gia_tu_dien", "phien_ban": env!("CARGO_PKG_VERSION") })) }))
+        .route("/api/vat-tu", get(vt_ds).post(vt_them))
+        .route("/api/vat-tu/nhap", post(vt_nhap))
+        .route("/api/vat-tu/{id}", put(vt_sua).delete(vt_xoa))
+        .route("/api/khach-hang", get(kh_ds).post(kh_them))
+        .route("/api/khach-hang/{id}", put(kh_sua).delete(kh_xoa))
+        .route("/api/ghi-nho", get(gn_ds).post(gn_them))
+        .route("/api/ghi-nho/{id}", put(gn_sua).delete(gn_xoa))
+        .route("/api/bao-gia", get(bg_ds).post(bg_them))
+        .route("/api/bao-gia/nhap", post(bg_nhap))
+        .route("/api/bao-gia/{id}", get(bg_xem).put(bg_sua).delete(bg_xoa))
+        .route("/api/bao-gia/{id}/chep", post(bg_chep))
+        .route("/api/bao-gia/{id}/cap-nhat-gia", post(bg_cap_nhat_gia))
+        .route("/api/bao-gia/{id}/xuat", get(bg_xuat))
+        .route("/api/bao-gia/{id}/tu", post(tu_them))
+        .route("/api/tu/{id}", put(tu_sua).delete(tu_xoa))
+        .route("/api/tu/{id}/chep", post(tu_chep))
+        .route("/api/tu/{id}/chuyen", post(tu_chuyen))
+        .route("/api/tu/{id}/dong", post(dong_them))
+        .route("/api/dong/{id}", put(dong_sua).delete(dong_xoa))
+        .route("/api/dong/{id}/chuyen", post(dong_chuyen))
+        .route("/api/goi-y", get(goi_y))
+        .route("/api/cai-dat", get(cd_xem).put(cd_sua))
+        .route("/api/hinh/{ten}", get(hinh_xem).post(hinh_sua).delete(hinh_xoa))
+        .route("/api/cap-nhat", get(cn_xem).post(cn_cai))
+        .route("/api/thoat", post(thoat))
+        .layer(DefaultBodyLimit::max(60 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(a.clone(), chan_ngoai))
+        .with_state(a)
+}

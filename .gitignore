@@ -1,0 +1,11 @@
+/target
+# Dữ liệu riêng của công ty: bảng giá mua vào, dấu và chữ ký, tài khoản. Không đưa lên git.
+/du_lieu_goc
+# Bộ cài có chứa dữ liệu trên nên cũng không đưa lên git.
+/dong_goi/*.exe
+/dong_goi/phien_ban.json
+/bo_cai
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

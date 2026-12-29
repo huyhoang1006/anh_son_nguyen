@@ -1,0 +1,27 @@
+[package]
+name = "bao_gia_tu_dien"
+version = "1.1.0"
+edition = "2021"
+description = "Phan mem lap bao gia tu dien"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+calamine = "0.30"
+rust_xlsxwriter = "0.90"
+regex = "1"
+unicode-normalization = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ureq = { version = "3", features = ["platform-verifier"] }
+sha2 = "0.10"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true

@@ -1,0 +1,474 @@
+'use strict';
+const $ = (s, g = document) => g.querySelector(s);
+const chinh = $('#chinh'), hop = $('#hop');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const tien = n => n == null ? '' : Math.round(n).toLocaleString('vi-VN');
+const ngay = s => (s || '').split('-').reverse().join('/');
+const soGon = n => Number(n).toLocaleString('vi-VN', { maximumFractionDigits: 3 });
+/** Đọc số tiền người dùng gõ: 1.250.000 hay 1250000 đều được. Ô trống là chưa có giá. */
+function docTien(s) {
+  s = String(s).trim();
+  if (!s) return null;
+  const n = Number(s.replace(/[.\s,đ₫]/g, ''));
+  if (!Number.isFinite(n)) throw Error('Đơn giá phải là số, ví dụ 1.250.000');
+  return n;
+}
+/** Đọc số lượng, hệ số: chấp nhận cả 1,6 và 1.6. */
+function docSo(s, ten) {
+  const n = Number(String(s).trim().replace(',', '.'));
+  if (String(s).trim() === '' || !Number.isFinite(n)) throw Error(`${ten} phải là số`);
+  return n;
+}
+
+async function goi(url, tc = {}) {
+  let r;
+  try {
+    const { json, ...k } = tc;
+    if (json !== undefined) { k.body = JSON.stringify(json); k.headers = { 'Content-Type': 'application/json' }; }
+    r = await fetch('/api/' + url, k);
+  } catch { throw Error('Phần mềm đã dừng. Hãy đóng cửa sổ này và mở lại phần mềm.'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(d.loi || 'Dữ liệu gửi đi chưa đúng, hãy kiểm tra lại các ô vừa nhập');
+  return d;
+}
+const them = (u, json = {}) => goi(u, { method: 'POST', json });
+const sua = (u, json) => goi(u, { method: 'PUT', json });
+const xoa = u => goi(u, { method: 'DELETE' });
+
+function bao(s, sai) {
+  const d = document.createElement('div');
+  d.textContent = s; if (sai) d.className = 'sai';
+  $('#bao').append(d);
+  setTimeout(() => d.remove(), sai ? 7000 : 3000);
+}
+
+/* ---------- Hộp thoại ---------- */
+let xuLyHop = null;
+/** Mở hộp thoại. `luu(form)` chạy khi bấm nút chính; báo lỗi thì hộp vẫn mở. */
+function moHop({ tieu_de, phu = '', than, nut = 'Lưu', luu, rong, nguy, trai = '', huy = 'Hủy' }) {
+  hop.className = rong ? 'rong' : '';
+  hop.innerHTML = `<form method="dialog" novalidate><div class="hd"><h2>${esc(tieu_de)}</h2>${phu ? `<p>${esc(phu)}</p>` : ''}</div>
+    <div class="bd">${than}<div class="loi" hidden role="alert"></div></div>
+    <div class="ft">${trai ? `<div class="trai">${trai}</div>` : ''}<button type="button" data-dong>${esc(huy)}</button>${nut ? `<button class="${nguy ? 'nguy' : 'ch'}" type="submit">${esc(nut)}</button>` : ''}</div></form>`;
+  xuLyHop = luu;
+  if (!hop.open) hop.showModal();
+  const o = $('[autofocus]', hop); if (o) { o.focus(); o.select?.(); }
+}
+hop.addEventListener('click', e => { if (e.target.closest('[data-dong]')) hop.close(); });
+hop.addEventListener('submit', async e => {
+  e.preventDefault();
+  const n = $('button[type=submit]', hop), l = $('.loi', hop);
+  if (!n || n.disabled) return;
+  n.disabled = true; l.hidden = true;
+  try { if (await xuLyHop?.(e.target) !== false) hop.close(); }
+  catch (x) { l.textContent = x.message; l.hidden = false; l.scrollIntoView({ block: 'nearest' }); }
+  n.disabled = false;
+});
+const hoi = (tieu_de, noi_dung, nut, lam) => moHop({ tieu_de, than: `<p>${esc(noi_dung)}</p>`, nut, nguy: true, luu: lam });
+const o = (nhan, ten, gt = '', them = '') => `<label class="o">${esc(nhan)}<input name="${ten}" value="${esc(gt)}" ${them}></label>`;
+const lay = f => Object.fromEntries(new FormData(f));
+
+/* ---------- Danh sách báo giá ---------- */
+const TT = { nhap: ['Nháp', 'n-xam'], da_gui: ['Đã gửi', 'n-xanh'], chot: ['Đã chốt', 'n-luc'], truot: ['Không trúng', 'n-do'] };
+const nhanTT = t => `<span class="nhan ${(TT[t] || TT.nhap)[1]}">${(TT[t] || TT.nhap)[0]}</span>`;
+let dsBG = [];
+async function trangBaoGia() {
+  dsBG = await goi('bao-gia');
+  chinh.innerHTML = `<div class="dau"><h1>Báo giá</h1><button data-act="bg-moi">Tạo báo giá trống</button><button class="ch" data-act="bg-nhap">Nhập biểu của khách (Excel)</button></div>
+  <div class="the">${dsBG.length ? `<div class="loc"><input type="search" id="tim-bg" placeholder="Tìm theo số báo giá, khách hàng, tên biểu" aria-label="Tìm báo giá"></div><div class="cuon"><table><thead><tr><th>Số báo giá</th><th>Khách hàng</th><th>Tên biểu</th><th>Ngày</th><th class="so">Số tủ</th><th class="so">Tổng cộng (gồm VAT)</th><th>Trạng thái</th><th></th></tr></thead><tbody id="ds-bg"></tbody></table></div>`
+    : `<div class="trong"><h2>Chưa có báo giá nào</h2><p>Nhập tệp Excel yêu cầu báo giá của khách, phần mềm sẽ tự điền mã và giá theo bảng giá.</p><button class="ch" data-act="bg-nhap">Nhập biểu của khách</button></div>`}</div>`;
+  if (dsBG.length) { veDsBG(''); $('#tim-bg').oninput = e => veDsBG(e.target.value); }
+}
+function veDsBG(q) {
+  q = q.toLowerCase();
+  const d = dsBG.filter(b => `${b.so} ${b.khach || ''} ${b.tieu_de}`.toLowerCase().includes(q));
+  $('#ds-bg').innerHTML = d.map(b => `<tr><td><a href="#/bao-gia/${b.id}"><b>${esc(b.so)}</b></a></td><td>${esc(b.khach) || '<span class="mo">Chưa chọn</span>'}</td><td>${esc(b.tieu_de)}</td><td>${ngay(b.ngay)}</td><td class="so">${b.so_tu}</td>
+    <td class="so"><b>${tien(b.tong_cong)}</b>${b.thieu ? `<br><span class="nhan n-do">${b.thieu} dòng chưa có giá</span>` : ''}</td><td>${nhanTT(b.trang_thai)}</td>
+    <td><div class="tac an"><button data-act="bg-chep" data-id="${b.id}">Nhân bản</button><button class="xoa" data-act="bg-xoa" data-id="${b.id}">Xóa</button></div></td></tr>`).join('') || '<tr><td colspan="8" class="trong">Không có báo giá nào khớp</td></tr>';
+}
+function hopNhapBieu() {
+  moHop({
+    tieu_de: 'Nhập biểu yêu cầu báo giá', nut: 'Nhập và dò mã',
+    than: `<label class="o">Tệp Excel của khách<input type="file" name="tep" accept=".xlsx,.xls,.xlsm" required></label><div id="chon-trang"></div>
+      <p class="mo nh">Biểu cần có dòng tiêu đề với cột tên thiết bị và cột số lượng. Cột mã, hãng, đơn vị có thì phần mềm đọc luôn.</p>`,
+    async luu(f) {
+      const d = new FormData(f);
+      if (!d.get('tep')?.size) throw Error('Chưa chọn tệp');
+      const r = await goi('bao-gia/nhap', { method: 'POST', body: d });
+      if (r.chon_trang) {
+        $('#chon-trang').innerHTML = `<label class="o">Tệp có nhiều trang tính, chọn trang cần báo giá<select name="trang">${r.chon_trang.map(t => `<option value="${esc(t.ten)}">${esc(t.ten)}${t.an ? ' (đang ẩn)' : ''}</option>`).join('')}</select></label>`;
+        return false;
+      }
+      location.hash = '#/bao-gia/' + r.id;
+    }
+  });
+  $('[name=tep]', hop).onchange = () => { $('#chon-trang').innerHTML = ''; };
+}
+
+/* ---------- Chi tiết báo giá ---------- */
+let bg = null, tuChon = null, cheDo = 'tu';
+const tatCaDong = () => bg.tu.flatMap(t => t.dong.filter(d => !d.la_nhom).map(d => ({ ...d, tu: t })));
+const timDong = id => { for (const t of bg.tu) { const d = t.dong.find(x => x.id === id); if (d) return { ...d, tu: t }; } };
+async function trangChiTiet(id) {
+  bg = await goi('bao-gia/' + id);
+  tuChon = bg.tu[0]?.id; cheDo = 'tu';
+  veChiTiet();
+}
+function nhanDong(t) { bg = t; if (!bg.tu.some(x => x.id === tuChon)) tuChon = bg.tu[0]?.id; veChiTiet(); }
+function nhomXuLy() {
+  const m = new Map();
+  for (const d of tatCaDong()) if (d.don_gia == null || d.trang_thai === 'can_kiem') {
+    const k = d.khoa + (d.don_gia == null ? '|0' : '|1' + d.ma);
+    m.has(k) ? m.get(k).push(d) : m.set(k, [d]);
+  }
+  return [...m.values()].sort((a, b) => (a[0].don_gia != null) - (b[0].don_gia != null));
+}
+function veChiTiet() {
+  const cuon = $('.ds-tu .cuon-doc')?.scrollTop || 0;
+  const xl = nhomXuLy();
+  if (cheDo === 'xu_ly' && !xl.length) cheDo = 'tu';
+  const phu = [bg.khach?.ten || 'Chưa chọn khách hàng', ngay(bg.ngay), bg.tieu_de].filter(Boolean).map(esc).join(' · ');
+  chinh.innerHTML = `<div class="dau"><div class="td"><h1>${esc(bg.so)} ${nhanTT(bg.trang_thai)}</h1><p>${phu}</p></div>
+    <button data-act="bg-tt">Sửa thông tin</button><button data-act="bg-gia">Cập nhật giá mới</button><button class="ch" data-act="bg-xuat">Xuất Excel</button></div>
+  <div class="the tt"><dl><div><dt>Tổng giá vốn</dt><dd>${tien(bg.tong_von)}</dd></div><div><dt>Hệ số giá bán</dt><dd>${soGon(bg.he_so)}</dd></div><div><dt>Tổng giá bán</dt><dd>${tien(bg.tong)}</dd></div><div><dt>Thuế VAT ${soGon(bg.vat)}%</dt><dd>${tien(bg.tien_vat)}</dd></div><div><dt>Tổng cộng gồm VAT</dt><dd>${tien(bg.tong_cong)} đ</dd></div></dl>
+  ${xl.length ? `<div class="canh"><span>${bg.thieu ? `<b>${bg.thieu} dòng chưa có giá</b>, tổng tiền chưa đủ. ` : ''}${bg.can_kiem ? `${bg.can_kiem} dòng cần kiểm lại mã.` : ''}</span><button class="nho" data-act="xu-ly">${cheDo === 'xu_ly' ? 'Quay lại từng tủ' : 'Xử lý lần lượt'}</button></div>` : ''}</div>
+  ${cheDo === 'xu_ly' ? veXuLy(xl) : `<div class="bg"><aside class="the ds-tu"><header><h2>${bg.tu.length} tủ</h2><button class="nho" data-act="tu-moi">Thêm tủ</button></header><div class="cuon-doc">${bg.tu.map((t, i) => `<button class="muc ${t.id === tuChon ? 'chon' : ''}" data-act="tu-chon" data-id="${t.id}" ${t.id === tuChon ? 'aria-current="true"' : ''}><span class="mo">${i + 1}</span><span class="t">${esc(t.ten)}</span>${t.thieu ? `<span class="nhan n-do" title="Số dòng chưa có giá">${t.thieu}</span>` : '<span></span>'}<span class="g">${soGon(t.so_luong)} × ${tien(t.don_gia_ban)}</span></button>`).join('')}</div></aside>${veTu()}</div>`}`;
+  const c = $('.ds-tu .cuon-doc'); if (c) c.scrollTop = cuon;
+}
+const DD = { dung: '', nho: ['Đã ghi nhớ', 'n-luc'], tay: ['Tự nhập', 'n-xam'], can_kiem: ['Cần kiểm', 'n-vang'], chua: ['Chưa có giá', 'n-do'] };
+const nhanD = d => { const x = d.don_gia == null ? DD.chua : DD[d.trang_thai]; return x ? `<span class="nhan ${x[1]}">${x[0]}</span>` : ''; };
+const veMa = m => esc(m).replace(/ \| /g, '<br>').replace(/ \+ /g, ' +<br>');
+function veTu() {
+  const t = bg.tu.find(x => x.id === tuChon);
+  if (!t) return `<div class="the trong"><h2>Báo giá chưa có tủ nào</h2><button class="ch" data-act="tu-moi">Thêm tủ</button></div>`;
+  return `<section class="the"><div class="tu-dau"><div class="k"><h2>${esc(t.ten)}</h2><p>Giá vốn ${tien(t.gia_von)} × hệ số ${soGon(t.he_so_dung)}${t.he_so != null ? ' (riêng tủ này)' : ''} = ${tien(t.don_gia_ban)} đ/${esc(t.don_vi).toLowerCase() || 'tủ'}</p></div>
+    <button class="nho" data-act="tu-sua">Sửa tủ</button><button class="nho" data-act="tu-chep">Nhân bản</button><button class="nho" data-act="tu-len" aria-label="Chuyển tủ lên">↑</button><button class="nho" data-act="tu-xuong" aria-label="Chuyển tủ xuống">↓</button><button class="nho xoa" data-act="tu-xoa">Xóa tủ</button></div>
+  <div class="cuon"><table><thead><tr><th>Thiết bị</th><th>Mã hàng</th><th>Hãng</th><th>ĐVT</th><th class="so">Số lượng</th><th class="so">Giá vốn</th><th class="so">Thành tiền</th><th></th></tr></thead><tbody>
+  ${t.dong.map(d => {
+    const tac = `<td><div class="tac an"><button data-act="d-sua" data-id="${d.id}">Sửa</button><button data-act="d-len" data-id="${d.id}" aria-label="Chuyển dòng lên">↑</button><button data-act="d-xuong" data-id="${d.id}" aria-label="Chuyển dòng xuống">↓</button><button class="xoa" data-act="d-xoa" data-id="${d.id}">Xóa</button></div></td>`;
+    if (d.la_nhom) return `<tr class="nhom"><td colspan="7">${esc(d.mo_ta)}</td>${tac}</tr>`;
+    return `<tr class="${d.don_gia == null ? 'thieu' : ''}"><td class="mt">${esc(d.mo_ta)}${d.ghi_chu ? `<br><span class="mo nh">Ghi chú: ${esc(d.ghi_chu)}</span>` : ''}</td><td><span class="ma" title="${esc(d.ly_do)}">${veMa(d.ma)}</span> ${nhanD(d)}${d.trang_thai === 'can_kiem' || d.don_gia == null ? `<div class="mo nh">${esc(d.ly_do)}</div>` : ''}</td><td>${esc(d.hang)}</td><td>${esc(d.don_vi)}</td>
+    <td class="so"><input class="o-so" inputmode="decimal" data-o="so_luong" data-id="${d.id}" value="${soGon(d.so_luong).replace(/\./g, '')}" aria-label="Số lượng"></td><td class="so"><input class="o-gia" inputmode="numeric" data-o="don_gia" data-id="${d.id}" value="${tien(d.don_gia)}" aria-label="Giá vốn"></td>
+    <td class="so">${d.don_gia == null ? '' : tien(d.don_gia * d.so_luong)}</td>${tac}</tr>`;
+  }).join('') || '<tr><td colspan="8" class="trong">Tủ này chưa có vật tư</td></tr>'}
+  <tr class="tong"><td colspan="6">Tổng giá vốn một tủ</td><td class="so">${tien(t.gia_von)}</td><td></td></tr></tbody></table></div>
+  <div class="trang" style="justify-content:flex-start"><button data-act="d-moi">Thêm vật tư</button><button data-act="d-nhom">Thêm dòng tiêu đề nhóm</button></div></section>`;
+}
+function veXuLy(xl) {
+  return `<section class="the"><div class="tu-dau"><div class="k"><h2>Các mục cần xử lý</h2><p>Những dòng cùng mô tả ở nhiều tủ được gộp lại, sửa một lần là xong cho tất cả.</p></div></div><div class="cuon"><table><thead><tr><th>Thiết bị</th><th>Có ở</th><th>Mã đang chọn</th><th class="so">Giá vốn</th><th>Lý do</th><th></th></tr></thead><tbody>
+  ${xl.map(n => { const d = n[0]; return `<tr class="${d.don_gia == null ? 'thieu' : ''}"><td class="mt">${esc(d.mo_ta)}</td><td title="${esc(n.map(x => x.tu.ten).join(', '))}">${n.length > 1 ? n.length + ' dòng' : esc(d.tu.ten)}</td><td><span class="ma">${veMa(d.ma)}</span></td><td class="so">${tien(d.don_gia)}</td><td>${nhanD(d)}<div class="mo nh">${esc(d.ly_do)}</div></td>
+    <td><div class="tac">${d.don_gia != null ? `<button data-act="d-dung" data-id="${d.id}">Đúng rồi</button>` : ''}<button data-act="d-sua" data-id="${d.id}">${d.don_gia == null ? 'Nhập giá' : 'Đổi mã'}</button></div></td></tr>`; }).join('')}</tbody></table></div></section>`;
+}
+const goc = d => ({ la_nhom: d.la_nhom, mo_ta: d.mo_ta, ma: d.ma, hang: d.hang, don_vi: d.don_vi, so_luong: d.so_luong, don_gia: d.don_gia, ghi_chu: d.ghi_chu });
+
+/** Hộp sửa hoặc thêm vật tư, bên phải là các mã gợi ý lấy từ bảng giá. */
+function hopDong(d, tuId) {
+  const moi = !d;
+  d = d || { mo_ta: '', ma: '', hang: '', don_vi: 'cái', so_luong: 1, don_gia: null, ghi_chu: '' };
+  const giong = moi ? [] : tatCaDong().filter(x => x.khoa === d.khoa);
+  const lo = d.don_vi.toLowerCase().trim() === 'lô';
+  moHop({
+    tieu_de: moi ? 'Thêm vật tư' : 'Sửa vật tư', phu: d.tu ? 'Tủ ' + d.tu.ten : '', rong: true,
+    than: `<div class="hai"><div><label class="o">Mô tả thiết bị<textarea name="mo_ta" ${moi ? 'autofocus' : ''} rows="3">${esc(d.mo_ta)}</textarea></label>
+      ${o('Mã hàng', 'ma', d.ma)}<div class="luoi">${o('Hãng sản xuất', 'hang', d.hang)}${o('Đơn vị tính', 'don_vi', d.don_vi)}</div>
+      <div class="luoi">${o('Số lượng', 'so_luong', soGon(d.so_luong).replace(/\./g, ''), 'inputmode="decimal"')}${o('Giá vốn một đơn vị (đồng)', 'don_gia', tien(d.don_gia), `inputmode="numeric" ${moi ? '' : 'autofocus'}`)}</div>
+      ${o('Ghi chú (có in ra Excel)', 'ghi_chu', d.ghi_chu)}
+      ${giong.length > 1 ? `<label class="tick"><input type="checkbox" name="ap_dung" ${lo ? '' : 'checked'}>Áp dụng mã và giá cho cả ${giong.length} dòng cùng mô tả trong báo giá này</label>` : ''}
+      <label class="tick"><input type="checkbox" name="nho">Ghi nhớ mã và giá cho các báo giá sau</label></div>
+      <div><label class="o">Chọn từ bảng giá<input type="search" id="tim-gy" placeholder="Gõ mã, SKU hoặc thông số, ví dụ: NXM 100A"></label><div class="gy" id="gy"><p>Đang tìm…</p></div></div></div>`,
+    nut: moi ? 'Thêm' : 'Lưu',
+    async luu(f) {
+      const v = lay(f);
+      const b = { mo_ta: v.mo_ta, ma: v.ma, hang: v.hang, don_vi: v.don_vi, ghi_chu: v.ghi_chu, so_luong: docSo(v.so_luong, 'Số lượng'), don_gia: docTien(v.don_gia), ap_dung: !!v.ap_dung, nho: !!v.nho };
+      nhanDong(moi ? await them(`tu/${tuId}/dong`, { ...b, tu_do: true }) : await sua('dong/' + d.id, b));
+      bao(moi ? 'Đã thêm vật tư' : 'Đã lưu');
+    }
+  });
+  const f = $('form', hop), gy = $('#gy');
+  let lan = 0, cho;
+  const tai = async () => {
+    const n = ++lan, q = $('#tim-gy').value.trim(), mt = f.mo_ta.value.trim();
+    if (!q && !mt) { gy.innerHTML = '<p>Nhập mô tả để xem mã gợi ý.</p>'; return; }
+    try {
+      const r = await goi('goi-y?' + new URLSearchParams(q ? { q } : { mo_ta: mt }));
+      if (n !== lan) return;
+      gy.innerHTML = r.ds.map((g, i) => `<button type="button" data-i="${i}"><span class="ma">${esc(g.ma)}</span><b class="so">${tien(g.gia)}</b><span class="q">${esc([g.nhom, g.hang, g.quy_cach].filter(Boolean).join(' · '))}</span></button>`).join('') || `<p>${q ? 'Không có mã nào khớp.' : 'Không có mã gợi ý. Hãy tìm ở ô trên hoặc tự nhập giá.'}</p>`;
+      gy.onclick = e => { const b = e.target.closest('[data-i]'); if (!b) return; const g = r.ds[b.dataset.i]; f.ma.value = g.ma; f.hang.value = g.hang; f.don_gia.value = tien(g.gia); };
+    } catch (x) { gy.innerHTML = `<p>${esc(x.message)}</p>`; }
+  };
+  const doi = () => { clearTimeout(cho); cho = setTimeout(tai, 250); };
+  $('#tim-gy').oninput = doi; f.mo_ta.oninput = () => { if (!$('#tim-gy').value) doi(); };
+  // Enter trong ô tìm không được lưu nhầm.
+  $('#tim-gy').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+  tai();
+}
+function hopTu(t) {
+  const x = t || { ten: '', ma: '', hang: '', don_vi: 'Tủ', so_luong: 1, he_so: null, ghi_chu: '' };
+  moHop({
+    tieu_de: t ? 'Sửa tủ' : 'Thêm tủ', nut: t ? 'Lưu' : 'Thêm',
+    than: `${o('Tên tủ', 'ten', x.ten, 'autofocus')}<div class="luoi">${o('Mã tủ', 'ma', x.ma)}${o('Hãng sản xuất', 'hang', x.hang)}</div><div class="luoi">${o('Đơn vị tính', 'don_vi', x.don_vi)}${o('Số lượng', 'so_luong', soGon(x.so_luong).replace(/\./g, ''), 'inputmode="decimal"')}${o(`Hệ số giá bán riêng`, 'he_so', x.he_so == null ? '' : String(x.he_so).replace('.', ','), `inputmode="decimal" placeholder="Chung: ${soGon(bg.he_so)}"`)}</div>${o('Ghi chú (có in ra Excel)', 'ghi_chu', x.ghi_chu)}`,
+    async luu(f) {
+      const v = lay(f);
+      const b = { ...v, so_luong: docSo(v.so_luong, 'Số lượng'), he_so: v.he_so.trim() ? docSo(v.he_so, 'Hệ số') : null };
+      const r = t ? await sua('tu/' + t.id, b) : await them(`bao-gia/${bg.id}/tu`, b);
+      if (!t) tuChon = r.tu.at(-1).id;
+      nhanDong(r);
+    }
+  });
+}
+async function hopThongTin() {
+  const kh = await goi('khach-hang'), k = bg.khach || {};
+  moHop({
+    tieu_de: 'Thông tin báo giá', rong: true,
+    than: `<div class="hai"><div>${o('Số báo giá', 'so', bg.so)}${o('Tên biểu (in ở đầu trang chi tiết)', 'tieu_de', bg.tieu_de)}<div class="luoi">${o('Ngày', 'ngay', bg.ngay, 'type="date"')}<label class="o">Trạng thái<select name="trang_thai">${Object.entries(TT).map(([a, b]) => `<option value="${a}" ${a === bg.trang_thai ? 'selected' : ''}>${b[0]}</option>`).join('')}</select></label></div>
+      <div class="luoi">${o('Hệ số giá bán', 'he_so', String(bg.he_so).replace('.', ','), 'inputmode="decimal"')}${o('Thuế VAT (%)', 'vat', String(bg.vat).replace('.', ','), 'inputmode="decimal"')}</div><label class="o">Ghi chú nội bộ (không in ra)<textarea name="ghi_chu">${esc(bg.ghi_chu)}</textarea></label></div>
+      <div><label class="o">Chọn khách hàng đã lưu<select id="chon-kh"><option value="">-- Nhập tay bên dưới --</option>${kh.map((x, i) => `<option value="${i}">${esc(x.ten)}</option>`).join('')}</select></label>
+      ${o('Tên khách hàng', 'k_ten', k.ten)}${o('Người đại diện', 'k_dai_dien', k.dai_dien)}${o('Địa chỉ', 'k_dia_chi', k.dia_chi)}<div class="luoi">${o('Email', 'k_email', k.email)}${o('Số điện thoại', 'k_sdt', k.sdt)}${o('Mã số thuế', 'k_mst', k.mst)}</div>
+      <label class="tick"><input type="checkbox" name="luu_kh">Lưu khách hàng này vào danh sách</label></div></div>`,
+    async luu(f) {
+      const v = lay(f), khach = {};
+      for (const t of ['ten', 'dai_dien', 'dia_chi', 'email', 'sdt', 'mst']) khach[t] = v['k_' + t].trim();
+      const b = { so: v.so, tieu_de: v.tieu_de, ngay: v.ngay, trang_thai: v.trang_thai, ghi_chu: v.ghi_chu, khach, he_so: docSo(v.he_so, 'Hệ số giá bán'), vat: docSo(v.vat, 'Thuế VAT') };
+      const r = await sua('bao-gia/' + bg.id, b);
+      if (v.luu_kh) {
+        const cu = kh.find(x => x.ten.trim().toLowerCase() === khach.ten.toLowerCase());
+        cu ? await sua('khach-hang/' + cu.id, { ...khach, ghi_chu: cu.ghi_chu }) : await them('khach-hang', khach);
+      }
+      nhanDong(r); bao('Đã lưu');
+    }
+  });
+  $('#chon-kh').onchange = e => { const x = kh[e.target.value]; if (x) for (const t of ['ten', 'dai_dien', 'dia_chi', 'email', 'sdt', 'mst']) $('form', hop)['k_' + t].value = x[t]; };
+}
+function hopXuat() {
+  moHop({
+    tieu_de: 'Xuất báo giá ra Excel', nut: 'Tải tệp',
+    than: `${bg.thieu ? `<p class="loi">Còn ${bg.thieu} dòng chưa có giá, tổng tiền đang thấp hơn thực tế.</p>` : ''}${bg.can_kiem ? `<p class="canh" style="margin:0">Còn ${bg.can_kiem} dòng cần kiểm lại mã.</p>` : ''}${bg.khach?.ten ? '' : '<p class="canh" style="margin:0">Chưa có tên khách hàng.</p>'}
+      <label class="tick"><input type="radio" name="kieu" value="khach" checked style="width:16px"><span><b>Bản gửi khách</b><br><span class="mo">Có trang bìa, giá bán theo từng tủ. Không có giá vốn và hệ số.</span></span></label>
+      <label class="tick"><input type="radio" name="kieu" value="noi_bo" style="width:16px"><span><b>Bản nội bộ</b><br><span class="mo">Có đủ giá vốn từng món và công thức tính. Không gửi bản này cho khách.</span></span></label>
+      <label class="tick"><input type="checkbox" name="dau" value="1">Chèn dấu và chữ ký vào bản gửi khách</label>`,
+    async luu(f) {
+      const v = lay(f), r = await fetch(`/api/bao-gia/${bg.id}/xuat?` + new URLSearchParams({ kieu: v.kieu, dau: v.dau || '' }));
+      if (!r.ok) throw Error((await r.json()).loi);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(await r.blob());
+      a.download = /filename="(.+?)"/.exec(r.headers.get('content-disposition'))[1];
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      bao('Đã tải ' + a.download + ' vào thư mục tải xuống');
+    }
+  });
+}
+
+/* ---------- Bảng giá ---------- */
+let bang = { q: '', nhom: '', trang: 0, dong: [] };
+async function trangBangGia() {
+  chinh.innerHTML = `<div class="dau"><h1>Bảng giá</h1><button data-act="vt-moi">Thêm mã hàng</button><button class="ch" data-act="vt-nhap">Nhập bảng giá mới (Excel)</button></div>
+    <div class="the"><div class="loc"><input type="search" id="tim-vt" placeholder="Tìm mã, SKU hoặc thông số, ví dụ: NXM 100A" value="${esc(bang.q)}" aria-label="Tìm mã hàng"><select id="loc-nhom" aria-label="Lọc theo nhóm"></select><span class="mo" id="dem-vt"></span></div><div class="cuon"><table><thead><tr><th>Mã hàng</th><th>SKU</th><th>Nhóm</th><th>Hãng</th><th>Thông số</th><th>ĐVT</th><th class="so">Giá vốn</th><th></th></tr></thead><tbody id="ds-vt"></tbody></table></div><div class="trang" id="trang-vt"></div></div>`;
+  let cho;
+  $('#tim-vt').oninput = e => { clearTimeout(cho); cho = setTimeout(() => { bang.q = e.target.value; bang.trang = 0; taiBang(); }, 200); };
+  $('#loc-nhom').onchange = e => { bang.nhom = e.target.value; bang.trang = 0; taiBang(); };
+  await taiBang();
+}
+let lanBang = 0;
+async function taiBang() {
+  const n = ++lanBang, r = await goi('vat-tu?' + new URLSearchParams({ q: bang.q, nhom: bang.nhom, trang: bang.trang }));
+  if (n !== lanBang || !$('#ds-vt')) return;
+  bang.dong = r.dong;
+  $('#loc-nhom').innerHTML = `<option value="">Tất cả nhóm</option>` + Object.entries(r.nhom).map(([k, v]) => `<option value="${esc(k)}" ${k === bang.nhom ? 'selected' : ''}>${esc(k || '(không nhóm)')} (${v})</option>`).join('');
+  $('#dem-vt').textContent = tien(r.tong) + ' mã';
+  $('#ds-vt').innerHTML = r.dong.map(d => `<tr><td class="ma">${esc(d.ma)}</td><td>${esc(d.sku)}</td><td>${esc(d.nhom)}</td><td>${esc(d.hang)}</td><td class="mo nh">${esc(d.quy_cach)}</td><td>${esc(d.don_vi)}</td><td class="so"><b>${tien(d.gia)}</b></td><td><div class="tac an"><button data-act="vt-sua" data-id="${d.id}">Sửa</button><button class="xoa" data-act="vt-xoa" data-id="${d.id}">Xóa</button></div></td></tr>`).join('') || `<tr><td colspan="8" class="trong">${Object.keys(r.nhom).length ? 'Không có mã nào khớp' : 'Chưa có bảng giá. Hãy nhập tệp Excel bảng giá của hãng.'}</td></tr>`;
+  const cuoi = Math.max(0, Math.ceil(r.tong / 100) - 1);
+  $('#trang-vt').innerHTML = cuoi ? `<button data-act="vt-truoc" ${bang.trang ? '' : 'disabled'}>Trang trước</button><span>Trang ${bang.trang + 1}/${cuoi + 1}</span><button data-act="vt-sau" ${bang.trang < cuoi ? '' : 'disabled'}>Trang sau</button>` : '';
+}
+function hopVatTu(d) {
+  const x = d || { ma: '', sku: '', nhom: bang.nhom, hang: '', don_vi: 'cái', gia: null, quy_cach: '' };
+  moHop({
+    tieu_de: d ? 'Sửa mã hàng' : 'Thêm mã hàng', nut: d ? 'Lưu' : 'Thêm',
+    than: `${o('Mã hàng', 'ma', x.ma, 'autofocus')}<div class="luoi">${o('SKU', 'sku', x.sku)}${o('Nhóm', 'nhom', x.nhom)}</div><div class="luoi">${o('Hãng sản xuất', 'hang', x.hang)}${o('Đơn vị tính', 'don_vi', x.don_vi)}${o('Giá vốn (đồng)', 'gia', tien(x.gia), 'inputmode="numeric"')}</div>${o('Thông số', 'quy_cach', x.quy_cach)}`,
+    async luu(f) {
+      const b = lay(f); b.gia = docTien(b.gia);
+      if (b.gia == null) throw Error('Chưa nhập giá vốn');
+      d ? await sua('vat-tu/' + d.id, b) : await them('vat-tu', b);
+      await taiBang(); bao(d ? 'Đã lưu' : 'Đã thêm mã hàng');
+    }
+  });
+}
+function hopNhapGia() {
+  let xem = null;
+  moHop({
+    tieu_de: 'Nhập bảng giá', nut: 'Xem trước thay đổi', rong: true,
+    than: `<label class="o">Tệp Excel<input type="file" name="tep" accept=".xlsx,.xls,.xlsm"></label><div class="luoi">${o('Hãng sản xuất', 'hang', 'Chint/China')}${o('Hệ số nhân giá', 'he_so', '1', 'inputmode="decimal"')}</div>
+      <p class="mo nh">Tệp đã là giá mua vào thì để hệ số 1. Tệp là giá niêm yết và được chiết khấu 40% thì nhập 0,6. Tệp không có cột giá sẽ được dùng để bổ sung thông số kỹ thuật cho mã đã có.</p>
+      <label class="tick"><input type="checkbox" name="xoa_thieu" value="1">Xóa các mã cũ của hãng này không còn trong tệp mới</label><div id="kq-nhap"></div>`,
+    async luu(f) {
+      const d = new FormData(f), nut = $('button[type=submit]', hop);
+      if (!d.get('tep')?.size) throw Error('Chưa chọn tệp');
+      d.set('ghi', xem ? '1' : '');
+      const r = await goi('vat-tu/nhap', { method: 'POST', body: d });
+      if (xem) { await taiBang(); bao(r.loai === 'thong_so' ? 'Đã bổ sung thông số' : 'Đã cập nhật bảng giá'); return; }
+      xem = r;
+      $('#kq-nhap').innerHTML = r.loai === 'thong_so'
+        ? `<div class="tk"><div><b>${tien(r.doi_gia)}</b>mã được bổ sung thông số</div><div><b>${tien(r.vang_mat)}</b>mã không có trong bảng giá, bỏ qua</div></div><p class="mo nh" style="margin-top:8px">Tệp này không có cột giá nên chỉ dùng làm bảng thông số.</p>`
+        : `<div class="tk"><div><b>${tien(r.them)}</b>mã mới</div><div><b>${tien(r.doi_gia)}</b>mã đổi giá</div><div><b>${tien(r.khong_doi)}</b>mã giữ nguyên</div><div><b>${tien(r.vang_mat)}</b>mã cũ không có trong tệp${r.da_xoa ? ', sẽ bị xóa' : ', vẫn giữ'}</div></div>${r.vi_du.length ? `<div class="gy" style="margin-top:10px;max-height:220px"><table><thead><tr><th>Mã đổi giá</th><th class="so">Giá cũ</th><th class="so">Giá mới</th></tr></thead><tbody>${r.vi_du.map(v => `<tr><td class="ma">${esc(v.ma)}</td><td class="so">${tien(v.cu)}</td><td class="so">${tien(v.moi)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+      nut.textContent = 'Lưu vào phần mềm';
+      return false;
+    }
+  });
+  $('form', hop).addEventListener('input', () => { xem = null; $('#kq-nhap').innerHTML = ''; $('button[type=submit]', hop).textContent = 'Xem trước thay đổi'; });
+}
+
+/* ---------- Khách hàng ---------- */
+let dsKH = [];
+async function trangKhach() {
+  dsKH = await goi('khach-hang');
+  chinh.innerHTML = `<div class="dau"><h1>Khách hàng</h1><button class="ch" data-act="kh-moi">Thêm khách hàng</button></div><div class="the cuon">${dsKH.length ? `<table><thead><tr><th>Tên khách hàng</th><th>Người đại diện</th><th>Địa chỉ</th><th>Điện thoại</th><th>Email</th><th>Mã số thuế</th><th></th></tr></thead><tbody>${dsKH.map(k => `<tr><td><b>${esc(k.ten)}</b>${k.ghi_chu ? `<br><span class="mo nh">${esc(k.ghi_chu)}</span>` : ''}</td><td>${esc(k.dai_dien)}</td><td>${esc(k.dia_chi)}</td><td>${esc(k.sdt)}</td><td>${esc(k.email)}</td><td>${esc(k.mst)}</td><td><div class="tac an"><button data-act="kh-sua" data-id="${k.id}">Sửa</button><button class="xoa" data-act="kh-xoa" data-id="${k.id}">Xóa</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="trong"><h2>Chưa có khách hàng nào</h2><p>Lưu khách hàng để điền nhanh vào trang bìa báo giá.</p></div>'}</div>`;
+}
+function hopKhach(k) {
+  const x = k || {};
+  moHop({
+    tieu_de: k ? 'Sửa khách hàng' : 'Thêm khách hàng', nut: k ? 'Lưu' : 'Thêm',
+    than: `${o('Tên khách hàng', 'ten', x.ten, 'autofocus')}${o('Người đại diện', 'dai_dien', x.dai_dien)}${o('Địa chỉ', 'dia_chi', x.dia_chi)}<div class="luoi">${o('Số điện thoại', 'sdt', x.sdt)}${o('Email', 'email', x.email)}${o('Mã số thuế', 'mst', x.mst)}</div>${o('Ghi chú', 'ghi_chu', x.ghi_chu)}`,
+    async luu(f) { k ? await sua('khach-hang/' + k.id, lay(f)) : await them('khach-hang', lay(f)); await trangKhach(); bao('Đã lưu'); }
+  });
+}
+
+/* ---------- Ghi nhớ ---------- */
+let dsGN = [];
+async function trangGhiNho() {
+  dsGN = await goi('ghi-nho');
+  chinh.innerHTML = `<div class="dau"><h1>Ghi nhớ</h1><button class="ch" data-act="gn-moi">Thêm ghi nhớ</button></div><p class="mo" style="margin:-8px 0 14px;max-width:80ch">Gặp đúng mô tả này trong biểu của khách, phần mềm dùng luôn mã và giá dưới đây thay vì tự dò. Mã có trong bảng giá thì lấy giá của bảng giá.</p>
+  <div class="the cuon">${dsGN.length ? `<table><thead><tr><th>Mô tả thiết bị</th><th>Mã hàng</th><th>Hãng</th><th class="so">Giá vốn sẽ dùng</th><th></th></tr></thead><tbody>${dsGN.map(k => `<tr><td class="mt">${esc(k.mo_ta)}</td><td class="ma">${veMa(k.ma)}</td><td>${esc(k.hang)}</td><td class="so"><b>${tien(k.gia_bang ?? k.gia)}</b>${k.gia_bang != null ? '<br><span class="mo nh">theo bảng giá</span>' : ''}</td><td><div class="tac an"><button data-act="gn-sua" data-id="${k.id}">Sửa</button><button class="xoa" data-act="gn-xoa" data-id="${k.id}">Xóa</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="trong"><h2>Chưa ghi nhớ gì</h2><p>Khi sửa một vật tư, chọn ô “Ghi nhớ mã và giá cho các báo giá sau”.</p></div>'}</div>`;
+}
+function hopGhiNho(k) {
+  const x = k || {};
+  moHop({
+    tieu_de: k ? 'Sửa ghi nhớ' : 'Thêm ghi nhớ', nut: k ? 'Lưu' : 'Thêm',
+    than: `<label class="o">Mô tả thiết bị, ghi đúng như trong biểu của khách<textarea name="mo_ta" rows="5" autofocus>${esc(x.mo_ta)}</textarea></label>${o('Mã hàng', 'ma', x.ma)}<div class="luoi">${o('Hãng sản xuất', 'hang', x.hang)}${o('Giá vốn (đồng)', 'gia', tien(x.gia), 'inputmode="numeric"')}</div>`,
+    async luu(f) { const b = lay(f); b.gia = docTien(b.gia); k ? await sua('ghi-nho/' + k.id, b) : await them('ghi-nho', b); await trangGhiNho(); bao('Đã lưu'); }
+  });
+}
+
+/* ---------- Cài đặt ---------- */
+const dkHang = d => `<div class="dk"><input data-dk="ten" value="${esc(d.ten)}" aria-label="Tên điều khoản" placeholder="Tên điều khoản"><textarea data-dk="noi_dung" rows="1" aria-label="Nội dung điều khoản">${esc(d.noi_dung)}</textarea><button type="button" class="xoa" data-act="dk-xoa" aria-label="Xóa điều khoản" title="Xóa điều khoản">×</button></div>`;
+async function trangCaiDat() {
+  const [c, sk] = await Promise.all([goi('cai-dat'), goi('suc-khoe')]);
+  const h = (t, ten) => `<div><b>${ten}</b><div class="kh">${c.hinh.includes(t) ? `<img src="/api/hinh/${t}?${Date.now()}" alt="${ten}">` : 'Chưa có ảnh'}</div><div class="hang"><button type="button" data-act="hinh" data-t="${t}">${c.hinh.includes(t) ? 'Thay ảnh' : 'Chọn ảnh'}</button>${c.hinh.includes(t) ? `<button type="button" class="xoa" data-act="hinh-xoa" data-t="${t}">Xóa</button>` : ''}</div></div>`;
+  chinh.innerHTML = `<form id="cd"><div class="dau dinh"><h1>Cài đặt</h1><button class="ch" type="submit">Lưu cài đặt</button></div><div class="cd"><div class="cot">
+  <section class="the"><h2>Cách tính giá</h2><p class="mo nh">Hệ số và thuế áp dụng cho báo giá tạo mới. Báo giá cũ sửa ở nút “Sửa thông tin”.</p>
+    <div class="luoi">${o('Hệ số giá bán', 'he_so', String(c.he_so).replace('.', ','))}${o('Thuế VAT (%)', 'vat', String(c.vat).replace('.', ','))}<label class="o">Làm tròn giá bán mỗi tủ<select name="lam_tron">${[1, 100, 1000, 10000, 100000].map(x => `<option value="${x}" ${x === c.lam_tron ? 'selected' : ''}>${tien(x)} đồng</option>`).join('')}</select></label></div>
+    <div class="luoi">${o('Phần đầu số báo giá', 'tien_to_so', c.tien_to_so)}<label class="o">Khung MCCB nhỏ nhất khi tự chọn<select name="khung_mccb">${[63, 125, 160, 250].map(x => `<option value="${x}" ${x === c.khung_mccb ? 'selected' : ''}>${x}A</option>`).join('')}</select></label></div></section>
+  <section class="the"><h2>Thông tin công ty trên trang bìa</h2><div class="luoi" style="grid-template-columns:2fr 1fr">${o('Tên công ty', 'cong_ty', c.cong_ty)}${o('Mã số thuế', 'mst', c.mst)}</div><div class="luoi" style="grid-template-columns:1fr 1fr">${o('Người báo giá', 'dai_dien', c.dai_dien)}${o('Chức vụ', 'chuc_vu', c.chuc_vu)}${o('Email', 'email', c.email)}${o('Số điện thoại', 'sdt', c.sdt)}</div><label class="o">Lời chào<textarea name="loi_chao" rows="3">${esc(c.loi_chao)}</textarea></label></section></div>
+  <div class="cot"><section class="the"><h2>Điều khoản thương mại</h2><div id="dk" style="display:grid;gap:8px">${c.dieu_khoan.map(dkHang).join('')}</div><div><button type="button" data-act="dk-moi">Thêm điều khoản</button></div><label class="o">Lưu ý cuối trang, mỗi dòng một ý<textarea name="luu_y" rows="2">${esc(c.luu_y.join('\n'))}</textarea></label></section></div>
+  <section class="the ngang"><h2>Hình ảnh trên báo giá</h2><div class="hinh">${h('dau_trang', 'Tiêu đề thư')}${h('qr', 'Mã QR tài liệu')}${h('dau_ky', 'Dấu và chữ ký')}</div></section>
+  <section class="the ngang pb"><div><h2>Phiên bản ${esc(sk.phien_ban)}</h2><p class="mo nh">Phần mềm tự kiểm tra bản mới mỗi lần mở.</p></div><button type="button" data-act="cn-kiem">Kiểm tra bản mới</button></section></div></form>`;
+  $('#cd').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const v = lay(e.target);
+      v.he_so = docSo(v.he_so, 'Hệ số giá bán'); v.vat = docSo(v.vat, 'Thuế VAT'); v.lam_tron = +v.lam_tron; v.khung_mccb = +v.khung_mccb;
+      v.luu_y = v.luu_y.split('\n').map(x => x.trim()).filter(Boolean);
+      v.dieu_khoan = [...document.querySelectorAll('#dk .dk')].map(d => ({ ten: $('[data-dk=ten]', d).value.trim(), noi_dung: $('[data-dk=noi_dung]', d).value.trim() })).filter(d => d.ten || d.noi_dung);
+      await sua('cai-dat', v); bao('Đã lưu cài đặt');
+    } catch (x) { bao(x.message, true); }
+  };
+}
+
+/* ---------- Cập nhật phần mềm ---------- */
+let banMoi = null;
+function veBanMoi() {
+  $('#ban-moi').innerHTML = banMoi ? `<button class="nho cn" data-act="cn-cai">Có bản mới ${esc(banMoi.phien_ban)}, cập nhật</button>` : '';
+}
+async function kiemBanMoi() { banMoi = (await goi('cap-nhat')).ban_moi; veBanMoi(); return banMoi; }
+function hopCapNhat() {
+  moHop({
+    tieu_de: `Cập nhật lên bản ${banMoi.phien_ban}`, nut: 'Tải và cài đặt',
+    than: `${banMoi.ghi_chu ? `<p style="white-space:pre-line">${esc(banMoi.ghi_chu)}</p>` : ''}<p>Phần mềm sẽ tự tắt rồi mở lại sau khoảng nửa phút. Báo giá và cài đặt được giữ nguyên, một bản sao dữ liệu được lưu lại trước khi cập nhật.</p>`,
+    async luu() {
+      $('button[type=submit]', hop).textContent = 'Đang tải bản mới…';
+      let r;
+      try { r = await them('cap-nhat'); } catch (x) { $('button[type=submit]', hop).textContent = 'Thử lại'; throw x; }
+      document.body.innerHTML = '<div class="dang"><h1>Đang cài bản mới</h1><p style="margin-top:8px">Phần mềm sẽ tự mở lại, bạn không cần làm gì.</p></div>';
+      // Cửa sổ này thường được đóng tự động; nếu còn mở thì chờ bản mới chạy rồi tải lại trang.
+      const cho = setInterval(async () => { try { if ((await (await fetch('/api/suc-khoe')).json()).phien_ban === r.phien_ban) { clearInterval(cho); location.reload(); } } catch { /* đang cài */ } }, 2000);
+    }
+  });
+}
+
+/* ---------- Các nút ---------- */
+const chuyen = (loai, id, len) => them(`${loai}/${id}/chuyen`, { len }).then(nhanDong);
+const HD = {
+  'thoat': () => hoi('Thoát phần mềm?', 'Dữ liệu đã được lưu. Mở lại phần mềm từ biểu tượng trên màn hình.', 'Thoát', async () => { await them('thoat'); document.body.innerHTML = '<div class="dang">Phần mềm đã dừng. Bạn có thể đóng cửa sổ này.</div>'; window.close(); }),
+  'cn-cai': hopCapNhat,
+  'cn-kiem': async (_, n) => { n.disabled = true; try { (await kiemBanMoi()) ? hopCapNhat() : bao('Phần mềm đang là bản mới nhất'); } finally { n.disabled = false; } },
+  'bg-nhap': hopNhapBieu,
+  'bg-moi': async () => { location.hash = '#/bao-gia/' + (await them('bao-gia')).id; },
+  'bg-chep': async id => { location.hash = '#/bao-gia/' + (await them(`bao-gia/${id}/chep`)).id; bao('Đã nhân bản báo giá'); },
+  'bg-xoa': id => { const b = dsBG.find(x => x.id === id); hoi('Xóa báo giá?', `Báo giá ${b.so} cùng ${b.so_tu} tủ sẽ bị xóa hẳn, không khôi phục được.`, 'Xóa báo giá', async () => { await xoa('bao-gia/' + id); await trangBaoGia(); bao('Đã xóa báo giá'); }); },
+  'bg-tt': hopThongTin, 'bg-xuat': hopXuat,
+  'bg-gia': () => moHop({ tieu_de: 'Cập nhật giá theo bảng giá hiện tại?', than: '<p>Các dòng có mã trong bảng giá sẽ lấy lại giá mới nhất, kể cả dòng bạn đã sửa giá bằng tay. Dòng chưa có giá sẽ được dò lại. Vật tư ngoài bảng giá giữ nguyên.</p>', nut: 'Cập nhật giá', async luu() { const r = await them(`bao-gia/${bg.id}/cap-nhat-gia`); nhanDong(r); bao(r.so_dong_doi ? `Đã đổi giá ${r.so_dong_doi} dòng` : 'Giá đã là mới nhất'); } }),
+  'xu-ly': () => { cheDo = cheDo === 'xu_ly' ? 'tu' : 'xu_ly'; veChiTiet(); },
+  'tu-chon': id => { tuChon = id; veChiTiet(); },
+  'tu-moi': () => hopTu(), 'tu-sua': () => hopTu(bg.tu.find(t => t.id === tuChon)),
+  'tu-chep': async () => { const i = bg.tu.findIndex(t => t.id === tuChon), r = await them(`tu/${tuChon}/chep`); tuChon = r.tu[i + 1].id; nhanDong(r); },
+  'tu-len': () => chuyen('tu', tuChon, true), 'tu-xuong': () => chuyen('tu', tuChon, false),
+  'tu-xoa': () => { const t = bg.tu.find(x => x.id === tuChon); hoi('Xóa tủ?', `Tủ ${t.ten} cùng ${t.dong.length} dòng vật tư sẽ bị xóa khỏi báo giá.`, 'Xóa tủ', async () => nhanDong(await xoa('tu/' + t.id))); },
+  'd-moi': () => hopDong(null, tuChon),
+  'd-nhom': () => moHop({ tieu_de: 'Thêm dòng tiêu đề nhóm', nut: 'Thêm', than: o('Tên nhóm', 'mo_ta', '', 'autofocus placeholder="Ví dụ: Đầu ra"'), async luu(f) { nhanDong(await them(`tu/${tuChon}/dong`, { la_nhom: true, mo_ta: f.mo_ta.value })); } }),
+  'd-sua': id => { const d = timDong(id); if (!d.la_nhom) return hopDong(d); moHop({ tieu_de: 'Sửa tiêu đề nhóm', than: o('Tên nhóm', 'mo_ta', d.mo_ta, 'autofocus'), async luu(f) { nhanDong(await sua('dong/' + id, { ...goc(d), mo_ta: f.mo_ta.value })); } }); },
+  'd-dung': async id => nhanDong(await sua('dong/' + id, { ...goc(timDong(id)), ap_dung: true })),
+  'd-len': id => chuyen('dong', id, true), 'd-xuong': id => chuyen('dong', id, false),
+  'd-xoa': id => { const d = timDong(id); hoi('Xóa dòng?', `“${d.mo_ta.split('\n')[0]}” sẽ bị xóa khỏi tủ ${d.tu.ten}.`, 'Xóa dòng', async () => nhanDong(await xoa('dong/' + id))); },
+  'vt-moi': () => hopVatTu(), 'vt-nhap': hopNhapGia, 'vt-sua': id => hopVatTu(bang.dong.find(d => d.id === id)),
+  'vt-xoa': id => { const d = bang.dong.find(x => x.id === id); hoi('Xóa mã hàng?', `${d.ma} sẽ bị xóa khỏi bảng giá. Các báo giá đã lập không bị ảnh hưởng.`, 'Xóa mã hàng', async () => { await xoa('vat-tu/' + id); await taiBang(); }); },
+  'vt-truoc': () => { bang.trang--; return taiBang(); }, 'vt-sau': () => { bang.trang++; return taiBang(); },
+  'kh-moi': () => hopKhach(), 'kh-sua': id => hopKhach(dsKH.find(k => k.id === id)),
+  'kh-xoa': id => { const k = dsKH.find(x => x.id === id); hoi('Xóa khách hàng?', `${k.ten} sẽ bị xóa khỏi danh sách. Các báo giá đã lập không bị ảnh hưởng.`, 'Xóa khách hàng', async () => { await xoa('khach-hang/' + id); await trangKhach(); }); },
+  'gn-moi': () => hopGhiNho(), 'gn-sua': id => hopGhiNho(dsGN.find(k => k.id === id)),
+  'gn-xoa': id => hoi('Xóa ghi nhớ?', 'Lần sau gặp mô tả này phần mềm sẽ tự dò theo bảng giá.', 'Xóa ghi nhớ', async () => { await xoa('ghi-nho/' + id); await trangGhiNho(); }),
+  'dk-moi': () => { $('#dk').insertAdjacentHTML('beforeend', dkHang({ ten: '', noi_dung: '' })); $('#dk .dk:last-child input').focus(); },
+  'dk-xoa': (_, n) => n.closest('.dk').remove(),
+  'hinh': (_, n) => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/png,image/jpeg'; i.onchange = async () => { try { const d = new FormData(); d.append('tep', i.files[0]); await goi('hinh/' + n.dataset.t, { method: 'POST', body: d }); veHinh(n, true); bao('Đã lưu ảnh'); } catch (x) { bao(x.message, true); } }; i.click(); },
+  'hinh-xoa': (_, n) => hoi('Xóa ảnh?', 'Ảnh sẽ không còn trên các báo giá xuất ra sau này.', 'Xóa ảnh', async () => { await xoa('hinh/' + n.dataset.t); veHinh(n, false); }),
+};
+// Chỉ vẽ lại khung ảnh, để không mất phần cài đặt đang gõ dở.
+function veHinh(n, co) {
+  const t = n.dataset.t, k = n.closest('.hang');
+  k.previousElementSibling.innerHTML = co ? `<img src="/api/hinh/${t}?${Date.now()}" alt="">` : 'Chưa có ảnh';
+  k.innerHTML = `<button type="button" data-act="hinh" data-t="${t}">${co ? 'Thay ảnh' : 'Chọn ảnh'}</button>${co ? `<button type="button" class="xoa" data-act="hinh-xoa" data-t="${t}">Xóa</button>` : ''}`;
+}
+document.addEventListener('click', async e => {
+  const n = e.target.closest('[data-act]');
+  if (!n || n.disabled) return;
+  try { await HD[n.dataset.act]?.(Number(n.dataset.id), n); } catch (x) { bao(x.message, true); }
+});
+// Sửa nhanh số lượng và giá ngay trong bảng. Các lần sửa chạy nối tiếp để không ghi đè nhau.
+let hangDoi = Promise.resolve();
+chinh.addEventListener('change', e => {
+  const n = e.target.closest('[data-o]');
+  if (!n) return;
+  const id = Number(n.dataset.id), ten = n.dataset.o, gt = n.value;
+  hangDoi = hangDoi.then(async () => {
+    const d = timDong(id);
+    if (!d) return;
+    const v = ten === 'don_gia' ? docTien(gt) : docSo(gt, 'Số lượng');
+    const o2 = document.activeElement?.dataset?.o, i2 = document.activeElement?.dataset?.id;
+    nhanDong(await sua('dong/' + id, { ...goc(d), [ten]: v }));
+    if (o2) { const x = $(`[data-o="${o2}"][data-id="${i2}"]`); x?.focus(); x?.select(); }
+  }).catch(x => { bao(x.message, true); veChiTiet(); });
+});
+chinh.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.o) e.target.blur(); });
+
+/* ---------- Điều hướng ---------- */
+async function di() {
+  if (hop.open) hop.close();
+  const [, trang = 'bao-gia', id] = location.hash.split('/');
+  for (const a of document.querySelectorAll('#nav a')) { const c = a.getAttribute('href') === '#/' + trang; a.classList.toggle('chon', c); c ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); }
+  chinh.innerHTML = '<div class="dang">Đang tải…</div>';
+  try {
+    await (trang === 'bang-gia' ? trangBangGia() : trang === 'khach-hang' ? trangKhach() : trang === 'ghi-nho' ? trangGhiNho() : trang === 'cai-dat' ? trangCaiDat() : id ? trangChiTiet(Number(id)) : trangBaoGia());
+    window.scrollTo(0, 0);
+  } catch (x) { chinh.innerHTML = `<div class="trong"><h2>Không mở được trang này</h2><p>${esc(x.message)}</p><p style="margin-top:12px"><a href="#/bao-gia">Về danh sách báo giá</a></p></div>`; }
+}
+window.addEventListener('hashchange', di);
+di();
+// Hỏi bản mới lúc mở phần mềm. Không có mạng thì bỏ qua, không làm phiền người dùng.
+kiemBanMoi().catch(() => {});

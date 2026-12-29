@@ -1,0 +1,104 @@
+# Tự động kiểm tra và phát hành.
+# - Đẩy lên nhánh main hoặc mở pull request: biên dịch và chạy kiểm tra.
+# - Số version trong Cargo.toml chưa từng phát hành: đóng gói và đăng lên Releases.
+name: Kiểm tra và phát hành
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  # Gộp thư viện C vào tệp .exe để máy người dùng không phải cài thêm Visual C++ Redistributable.
+  RUSTFLAGS: -C target-feature=+crt-static
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  kiem_tra:
+    name: Kiểm tra
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      phien_ban: ${{ steps.pb.outputs.phien_ban }}
+      can_phat_hanh: ${{ steps.pb.outputs.can_phat_hanh }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Chặn dữ liệu riêng của công ty lọt lên git
+        run: |
+          $lot = git ls-files du_lieu_goc bo_cai '*.xlsx' '*.db'
+          if ($lot) { Write-Output $lot; throw 'Các tệp trên là dữ liệu riêng, phải bỏ khỏi git trước khi phát hành.' }
+
+      - name: Chạy kiểm tra
+        run: cargo test --locked
+
+      - name: Xem có cần phát hành không
+        id: pb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $pb = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($pb -notmatch '^\d+\.\d+\.\d+$') { throw "Số phiên bản $pb phải có dạng 1.2.3" }
+          $da_co = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name'
+          if ($LASTEXITCODE) { throw 'Không đọc được danh sách bản phát hành' }
+          $can = ($env:GITHUB_REF -eq 'refs/heads/main') -and ($env:GITHUB_EVENT_NAME -ne 'pull_request') -and (@($da_co) -notcontains "v$pb")
+          "phien_ban=$pb" >> $env:GITHUB_OUTPUT
+          "can_phat_hanh=$($can.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Output "Phiên bản $pb, cần phát hành: $can"
+
+  phat_hanh:
+    name: Phát hành
+    needs: kiem_tra
+    if: needs.kiem_tra.outputs.can_phat_hanh == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      PB: ${{ needs.kiem_tra.outputs.phien_ban }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Biên dịch
+        run: cargo build --release --locked
+
+      - name: Đóng gói bộ cập nhật
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { throw 'Không cài được NSIS' }
+          }
+          & $nsis /V2 /WX /DKHONG_DU_LIEU "/DPB=$env:PB" "/DTEP=Cap_nhat_Bao_gia_tu_dien.exe" dong_goi\bo_cai.nsi
+          if ($LASTEXITCODE) { throw 'Đóng gói lỗi' }
+
+      - name: Ghi thông tin phiên bản
+        env:
+          # Lấy qua biến môi trường để nội dung commit không bị chạy như lệnh.
+          GHI_CHU: ${{ github.event.head_commit.message }}
+        run: |
+          $tep = 'dong_goi\Cap_nhat_Bao_gia_tu_dien.exe'
+          [ordered]@{
+            phien_ban = $env:PB
+            tep       = Split-Path $tep -Leaf
+            sha256    = (Get-FileHash $tep -Algorithm SHA256).Hash.ToLower()
+            ghi_chu   = "$env:GHI_CHU".Trim()
+          } | ConvertTo-Json | Set-Content dong_goi\phien_ban.json -Encoding utf8NoBOM
+          Get-Content dong_goi\phien_ban.json
+
+      - name: Đăng lên Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$env:PB" dong_goi\Cap_nhat_Bao_gia_tu_dien.exe dong_goi\phien_ban.json --target $env:GITHUB_SHA --title "Bản $env:PB" --generate-notes --latest
+          if ($LASTEXITCODE) { throw 'Không đăng được bản phát hành' }
