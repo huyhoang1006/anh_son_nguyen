@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS hinh(ten TEXT PRIMARY KEY, du_lieu BLOB NOT NULL);
 pub fn cai_dat_goc() -> Value {
     json!({
         "cong_ty": "", "mst": "", "dai_dien": "", "chuc_vu": "", "email": "", "sdt": "", "loi_chao": "",
-        "tien_to_so": "BG-", "he_so": 1.6, "vat": 8, "lam_tron": 1000, "khung_mccb": 125,
+        "tien_to_so": "BG-", "he_so": 1.6, "vat": 8, "lam_tron": 1000, "khung_mccb": 125, "chen_dau": false,
         "dieu_khoan": [], "luu_y": []
     })
 }

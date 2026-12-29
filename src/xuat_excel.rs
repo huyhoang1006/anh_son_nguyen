@@ -21,7 +21,7 @@ fn so_gon(x: f64) -> String {
 }
 
 pub struct TuyChon<'a> {
-    /// Bản nội bộ có giá vốn; bản gửi khách chỉ có giá bán theo tủ.
+    /// Bản đầy đủ có giá vốn; bản review (gửi khách) chỉ có giá bán theo tủ.
     pub noi_bo: bool,
     pub qr: Option<&'a [u8]>,
     pub dau_ky: Option<&'a [u8]>,

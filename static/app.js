@@ -326,36 +326,36 @@ async function hopThongTin() {
 }
 function hopXuat() {
   moHop({
-    tieu_de: 'Xuất báo giá ra Excel', nut: 'Tải tệp',
-    than: `${bg.thieu ? `<p class="loi">Còn ${bg.thieu} dòng chưa có giá, tổng tiền đang thấp hơn thực tế.</p>` : ''}${bg.can_kiem ? `<p class="canh" style="margin:0">Còn ${bg.can_kiem} dòng cần kiểm lại mã.</p>` : ''}${bg.khach?.ten ? '' : '<p class="canh" style="margin:0">Chưa có tên khách hàng.</p>'}
-      <label class="tick"><input type="radio" name="kieu" value="khach" checked style="width:16px"><span><b>Bản gửi khách</b><br><span class="mo">Có trang bìa, giá bán theo từng tủ. Không có giá vốn và hệ số.</span></span></label>
-      <label class="tick"><input type="radio" name="kieu" value="noi_bo" style="width:16px"><span><b>Bản nội bộ</b><br><span class="mo">Có đủ giá vốn từng món và công thức tính. Không gửi bản này cho khách.</span></span></label>
-      <label class="tick"><input type="checkbox" name="dau" value="1">Chèn dấu và chữ ký vào bản gửi khách</label>`,
-    async luu(f) {
-      const v = lay(f), r = await fetch(`/api/bao-gia/${bg.id}/xuat?` + new URLSearchParams({ kieu: v.kieu, dau: v.dau || '' }));
+    tieu_de: 'Xuất báo giá ra Excel', nut: '',
+    than: `<div class="chon-xuat"><button type="button" data-xuat="day_du"><b>Bản đầy đủ</b><span>Có giá vốn</span></button><button type="button" data-xuat="review"><b>Bản review</b><span>Không có giá vốn</span></button></div>`
+  });
+  $('.chon-xuat', hop).onclick = async e => {
+    const n = e.target.closest('[data-xuat]'); if (!n) return;
+    const cac = hop.querySelectorAll('[data-xuat]'), l = $('.loi', hop);
+    cac.forEach(x => { x.disabled = true; }); l.hidden = true;
+    try {
+      const r = await fetch(`/api/bao-gia/${bg.id}/xuat?kieu=${n.dataset.xuat}`);
       if (!r.ok) throw Error((await r.json()).loi);
       const a = document.createElement('a');
       a.href = URL.createObjectURL(await r.blob());
       a.download = /filename="(.+?)"/.exec(r.headers.get('content-disposition'))[1];
       a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      bao('Đã tải ' + a.download + ' vào thư mục tải xuống');
-    }
-  });
+      hop.close(); bao('Đã tải ' + a.download + ' vào thư mục tải xuống');
+    } catch (x) { l.textContent = x.message; l.hidden = false; cac.forEach(x => { x.disabled = false; }); }
+  };
 }
 
 /* ---------- Bảng giá ---------- */
 let bang = { q: '', nhom: '', sp: '', trang: 0, loc: {}, cot: [], dong: [] };
 async function trangBangGia() {
   khung('bang-gia').innerHTML = `<div class="dau"><h1>Bảng giá</h1><button data-act="vt-moi">Thêm mã hàng</button><button class="ch" data-act="vt-nhap">Nhập bảng giá mới (Excel)</button></div>
-    <div class="cac-trang" id="cac-trang" role="group" aria-label="Loại hàng"></div>
-    <div class="the"><div class="loc"><select id="loc-dong" aria-label="Lọc theo dòng sản phẩm"></select><input type="search" id="tim-vt" placeholder="Tìm mã, SKU hoặc thông số, ví dụ: NXM 100A" value="${esc(bang.q)}" aria-label="Tìm mã hàng"><button data-act="vt-bo-loc" id="bo-loc" hidden>Bỏ lọc cột</button><span class="mo" id="dem-vt"></span></div><div class="cuon"><table class="bang-gia"><thead id="dau-vt"></thead><tbody id="ds-vt"></tbody></table></div><div class="trang" id="trang-vt"></div></div>`;
+    <div class="the"><div class="loc"><select id="loc-nhom" aria-label="Lọc theo loại hàng"></select><select id="loc-dong" aria-label="Lọc theo dòng sản phẩm"></select><input type="search" id="tim-vt" placeholder="Tìm mã, SKU hoặc thông số, ví dụ: NXM 100A" value="${esc(bang.q)}" aria-label="Tìm mã hàng"><button data-act="vt-bo-loc" id="bo-loc" hidden>Bỏ lọc cột</button><span class="mo" id="dem-vt"></span></div><div class="cuon"><table class="bang-gia"><thead id="dau-vt"></thead><tbody id="ds-vt"></tbody></table></div><div class="trang" id="trang-vt"></div></div>`;
   let cho;
   $('#tim-vt').oninput = e => { clearTimeout(cho); cho = setTimeout(() => { bang.q = e.target.value; bang.trang = 0; taiBang(); }, 200); };
-  $('#cac-trang').onclick = e => {
-    const n = e.target.closest('[data-trang]'); if (!n) return;
-    bang.nhom = n.dataset.trang; if (bang.nhom && !bang.dem[bang.nhom]) $('#tim-vt').value = bang.q = '';
-    bang.sp = ''; bang.trang = 0; bang.loc = {};
-    taiBang().then(() => $('#cac-trang [aria-pressed=true]')?.focus());
+  $('#loc-nhom').onchange = e => {
+    // Loại hàng vừa chọn không có mã nào khớp chữ đang tìm thì bỏ chữ tìm, để không hiện bảng trống.
+    bang.nhom = e.target.value; if (bang.nhom && !bang.dem[bang.nhom]) $('#tim-vt').value = bang.q = '';
+    bang.sp = ''; bang.trang = 0; bang.loc = {}; taiBang();
   };
   $('#loc-dong').onchange = e => { bang.sp = e.target.value; bang.trang = 0; bang.loc = {}; taiBang(); };
   $('#dau-vt').onchange = e => {
@@ -416,9 +416,9 @@ async function taiBang() {
   if (!r.dong.some(d => d.ts['Mô tả'])) r.cot = r.cot.filter(c => c.ten !== 'Mô tả');
   bang.dem = Object.fromEntries(r.nhom); bang.dong = r.dong; bang.cot = r.cot.map(c => c.ten);
   const tatCa = !bang.nhom, khac = d => Object.entries(d.ts).filter(([k]) => !bang.cot.includes(k)).map(([k, v]) => k === 'Mô tả' ? v : `${k}: ${v}`).join(' · ');
-  const nut = ([t, n]) => `<button data-trang="${esc(t)}" aria-pressed="${t === bang.nhom}" class="${n ? '' : 'khong'}">${esc(t || 'Tất cả')} <span>${tien(n)}</span></button>`;
-  $('#cac-trang').innerHTML = r.nhom.length ? nut(['', r.nhom.reduce((a, x) => a + x[1], 0)]) + r.nhom.filter(x => x[2]).map(nut).join('') + (r.nhom.some(x => !x[2]) ? '<i></i>' + r.nhom.filter(x => !x[2]).map(nut).join('') : '') : '';
-  // Trang chỉ có một dòng sản phẩm thì không cần ô chọn dòng.
+  $('#loc-nhom').innerHTML = luaChon(r.nhom, bang.nhom, 'Tất cả loại hàng');
+  $('#loc-nhom').classList.toggle('dang-loc', !!bang.nhom);
+  // Loại hàng chỉ có một dòng sản phẩm thì không cần ô chọn dòng.
   const sp = Object.entries(r.dong_sp).sort((a, b) => b[1] - a[1]);
   $('#loc-dong').innerHTML = luaChon(sp, bang.sp, 'Tất cả dòng sản phẩm');
   $('#loc-dong').hidden = sp.length < 2 && !bang.sp;
@@ -512,13 +512,13 @@ async function trangCaiDat() {
     <div class="luoi">${o('Phần đầu số báo giá', 'tien_to_so', c.tien_to_so)}<label class="o">Khung MCCB nhỏ nhất khi tự chọn<select name="khung_mccb">${[63, 125, 160, 250].map(x => `<option value="${x}" ${x === c.khung_mccb ? 'selected' : ''}>${x}A</option>`).join('')}</select></label></div></section>
   <section class="the"><h2>Thông tin công ty trên trang bìa</h2><div class="luoi" style="grid-template-columns:2fr 1fr">${o('Tên công ty', 'cong_ty', c.cong_ty)}${o('Mã số thuế', 'mst', c.mst)}</div><div class="luoi" style="grid-template-columns:1fr 1fr">${o('Người báo giá', 'dai_dien', c.dai_dien)}${o('Chức vụ', 'chuc_vu', c.chuc_vu)}${o('Email', 'email', c.email)}${o('Số điện thoại', 'sdt', c.sdt)}</div><label class="o">Lời chào<textarea name="loi_chao" rows="3">${esc(c.loi_chao)}</textarea></label></section></div>
   <div class="cot"><section class="the"><h2>Điều khoản thương mại</h2><div id="dk" style="display:grid;gap:8px">${c.dieu_khoan.map(dkHang).join('')}</div><div><button type="button" data-act="dk-moi">Thêm điều khoản</button></div><label class="o">Lưu ý cuối trang, mỗi dòng một ý<textarea name="luu_y" rows="2">${esc(c.luu_y.join('\n'))}</textarea></label></section></div>
-  <section class="the ngang"><h2>Hình ảnh trên báo giá</h2><div class="hinh">${h('dau_trang', 'Tiêu đề thư')}${h('qr', 'Mã QR tài liệu')}${h('dau_ky', 'Dấu và chữ ký')}</div></section>
+  <section class="the ngang"><h2>Hình ảnh trên báo giá</h2><div class="hinh">${h('dau_trang', 'Tiêu đề thư')}${h('qr', 'Mã QR tài liệu')}${h('dau_ky', 'Dấu và chữ ký')}</div><label class="tick"><input type="checkbox" name="chen_dau" ${c.chen_dau ? 'checked' : ''}>Chèn dấu và chữ ký khi xuất Bản review</label></section>
   <section class="the ngang pb"><div><h2>Phiên bản ${esc(sk.phien_ban)}</h2><p class="mo nh">Phần mềm tự kiểm tra bản mới mỗi lần mở.</p></div><button type="button" data-act="cn-kiem">Kiểm tra bản mới</button></section></div></form>`;
   $('#cd').onsubmit = async e => {
     e.preventDefault();
     try {
       const v = lay(e.target);
-      v.he_so = docSo(v.he_so, 'Hệ số giá bán'); v.vat = docSo(v.vat, 'Thuế VAT'); v.lam_tron = +v.lam_tron; v.khung_mccb = +v.khung_mccb;
+      v.he_so = docSo(v.he_so, 'Hệ số giá bán'); v.vat = docSo(v.vat, 'Thuế VAT'); v.lam_tron = +v.lam_tron; v.khung_mccb = +v.khung_mccb; v.chen_dau = !!v.chen_dau;
       v.luu_y = v.luu_y.split('\n').map(x => x.trim()).filter(Boolean);
       v.dieu_khoan = [...document.querySelectorAll('#dk .dk')].map(d => ({ ten: $('[data-dk=ten]', d).value.trim(), noi_dung: $('[data-dk=noi_dung]', d).value.trim() })).filter(d => d.ten || d.noi_dung);
       await sua('cai-dat', v); bao('Đã lưu cài đặt');

@@ -26,13 +26,65 @@ fn tim_trinh_duyet() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Mở cửa sổ. Trả về tiến trình trình duyệt nếu mở được dạng cửa sổ riêng.
+/// Phóng to cửa sổ phần mềm vừa mở. Edge và Chrome bỏ qua --start-maximized với cửa sổ dạng ứng dụng
+/// và tự nhớ cỡ của lần trước, nên phải gọi thẳng Windows.
+#[cfg(windows)]
+mod phong_to {
+    use std::time::Duration;
+    type Hwnd = isize;
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(f: extern "system" fn(Hwnd, isize) -> i32, l: isize) -> i32;
+        fn GetWindowTextW(h: Hwnd, b: *mut u16, n: i32) -> i32;
+        fn GetClassNameW(h: Hwnd, b: *mut u16, n: i32) -> i32;
+        fn IsWindowVisible(h: Hwnd) -> i32;
+        fn ShowWindowAsync(h: Hwnd, c: i32) -> i32;
+    }
+    const SW_MAXIMIZE: i32 = 3;
+
+    extern "system" fn xet(h: Hwnd, l: isize) -> i32 {
+        let (mut t, mut c) = ([0u16; 256], [0u16; 256]);
+        // SAFETY: hai vùng đệm dài đúng 256; `l` là con trỏ tới Vec còn sống trong lúc EnumWindows chạy.
+        unsafe {
+            let n = GetWindowTextW(h, t.as_mut_ptr(), 256).max(0) as usize;
+            let m = GetClassNameW(h, c.as_mut_ptr(), 256).max(0) as usize;
+            // Cửa sổ trình duyệt thường có thêm đuôi " - Microsoft Edge" nên không bị nhầm.
+            if IsWindowVisible(h) != 0 && String::from_utf16_lossy(&t[..n]) == "Báo giá tủ điện" && String::from_utf16_lossy(&c[..m]).starts_with("Chrome_WidgetWin") {
+                (*(l as *mut Vec<Hwnd>)).push(h);
+            }
+        }
+        1
+    }
+    pub fn dang_co() -> Vec<Hwnd> {
+        let mut v: Vec<Hwnd> = Vec::new();
+        // SAFETY: EnumWindows chạy xong mới trả về nên con trỏ tới `v` luôn hợp lệ.
+        unsafe { EnumWindows(xet, &mut v as *mut _ as isize) };
+        v
+    }
+    /// Chờ cửa sổ mới hiện ra (không tính các cửa sổ đã có trong `cu`) rồi phóng to một lần.
+    pub fn cho_va_phong(cu: Vec<Hwnd>) {
+        for _ in 0..200 {
+            if let Some(h) = dang_co().into_iter().find(|h| !cu.contains(h)) {
+                // SAFETY: chỉ gửi yêu cầu tới cửa sổ, cửa sổ đã đóng thì lệnh không có tác dụng.
+                unsafe { ShowWindowAsync(h, SW_MAXIMIZE) };
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Mở cửa sổ, phóng to hết màn hình. Trả về tiến trình trình duyệt nếu mở được dạng cửa sổ riêng.
 pub fn mo(cong: u16, dl: &Path) -> Option<Child> {
     let url = format!("http://127.0.0.1:{cong}/");
     if let Some(tb) = tim_trinh_duyet() {
+        #[cfg(windows)]
+        let cu = phong_to::dang_co();
         let c = Command::new(tb).arg(format!("--app={url}")).arg(format!("--user-data-dir={}", dl.join("cua_so").display()))
-            .args(["--window-size=1400,880", "--no-first-run", "--no-default-browser-check", "--disable-background-mode"]).spawn();
+            .args(["--start-maximized", "--window-size=1400,880", "--no-first-run", "--no-default-browser-check", "--disable-background-mode"]).spawn();
         if let Ok(c) = c {
+            #[cfg(windows)]
+            phong_to::cho_va_phong(cu);
             return Some(c);
         }
     }

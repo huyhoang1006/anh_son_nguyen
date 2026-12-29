@@ -9,7 +9,7 @@ Unicode true
 !endif
 !define TEN "Báo giá tủ điện"
 !ifndef PB
-  !define PB "1.5.0"
+  !define PB "1.5.1"
 !endif
 !ifndef TEP
   !define TEP "Cai_dat_Bao_gia_tu_dien.exe"

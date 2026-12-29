@@ -61,17 +61,10 @@ tbody tr:last-child td{border-bottom:0}
 .trong h2{color:var(--muc);margin-bottom:6px}
 .trong button{margin-top:14px}
 .loc{display:flex;gap:10px;padding:12px;border-bottom:1px solid var(--vien);flex-wrap:wrap;align-items:center}
-.loc input{flex:1 1 260px}.loc select{flex:0 1 215px}
+.loc input{flex:1 1 260px}.loc select{flex:0 1 215px}.loc #loc-nhom{flex-basis:250px;font-weight:600}
 .trang{display:flex;gap:10px;align-items:center;justify-content:flex-end;padding:10px 12px;border-top:1px solid var(--vien)}
 
 /* Dải loại hàng, đặt tên như các trang trong tệp của Chint */
-.cac-trang{display:flex;flex-wrap:wrap;gap:5px;margin:-4px 0 14px}
-.cac-trang button{padding:3px 9px;font-size:13px}
-.cac-trang button span{font-size:11.5px;color:var(--muc2);font-variant-numeric:tabular-nums;margin-left:2px}
-.cac-trang button[aria-pressed=true]{background:var(--xanh);border-color:var(--xanh);color:#fff;font-weight:600}
-.cac-trang button[aria-pressed=true] span{color:#d3daf5}
-.cac-trang .khong{opacity:.45}
-.cac-trang i{width:1px;background:#b9c0d2;margin:3px 5px}
 
 /* Bảng giá: mỗi thông số một cột, ô lọc nằm ngay dưới tên cột */
 .bang-gia th,.bang-gia td{text-align:center;vertical-align:middle}
@@ -154,6 +147,10 @@ dialog::backdrop{background:#1c244077}
 .hd{padding:15px 20px;border-bottom:1px solid var(--vien);position:sticky;top:0;background:#fff;z-index:2}
 .hd p{color:var(--muc2);font-size:13px;margin-top:2px}
 .bd{padding:18px 20px;display:grid;gap:13px}
+.chon-xuat{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.chon-xuat button{display:grid;gap:3px;justify-items:center;padding:18px 12px;white-space:normal}
+.chon-xuat b{font-size:15px;color:var(--xanh)}.chon-xuat span{font-size:13px;color:var(--muc2)}
+.chon-xuat button:hover{border-color:var(--xanh);background:var(--xanh-nhat)}
 .ft{padding:13px 20px;border-top:1px solid var(--vien);display:flex;gap:10px;justify-content:flex-end;position:sticky;bottom:0;background:#fff}
 .ft .trai{margin-right:auto}
 .luoi{align-items:end;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}

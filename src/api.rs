@@ -482,18 +482,19 @@ async fn bg_cap_nhat_gia(State(a): S, Path(id): Path<i64>) -> Kq {
 }
 
 #[derive(Deserialize)]
-struct Xuat { #[serde(default)] kieu: String, #[serde(default)] dau: String }
+struct Xuat { #[serde(default)] kieu: String }
 async fn bg_xuat(State(a): S, Path(id): Path<i64>, Query(x): Query<Xuat>) -> Kq<Response> {
     let c = a.db();
     let cd = csdl::doc_cai_dat(&c)?;
     let bg = tinh::doc(&c, id, cd["lam_tron"].as_i64().unwrap_or(1000))?;
     let hinh = |t: &str| c.query_row("SELECT du_lieu FROM hinh WHERE ten=?", [t], |r| r.get::<_, Vec<u8>>(0)).ok();
-    let noi_bo = x.kieu == "noi_bo";
-    let (qr, dk, dt) = (hinh("qr"), if x.dau == "1" && !noi_bo { hinh("dau_ky") } else { None }, hinh("dau_trang"));
+    // Bản đầy đủ có giá vốn; bản review thì không. Chỉ đúng chữ "day_du" mới ra giá vốn.
+    let noi_bo = x.kieu == "day_du";
+    let (qr, dk, dt) = (hinh("qr"), if cd["chen_dau"] == true && !noi_bo { hinh("dau_ky") } else { None }, hinh("dau_trang"));
     let b = xuat_excel::xuat(&bg, &cd, &xuat_excel::TuyChon { noi_bo, qr: qr.as_deref(), dau_ky: dk.as_deref(), dau_trang: dt.as_deref() })
         .map_err(|e| Loi(StatusCode::INTERNAL_SERVER_ERROR, format!("Không tạo được tệp Excel: {e}")))?;
     let ten: String = khop::bo_dau(&format!("{} {}", bg.so, bg.khach["ten"].as_str().unwrap_or(""))).chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
-    let ten = format!("Bao_gia_{}{}.xlsx", ten.trim_matches('_'), if noi_bo { "_NOI_BO" } else { "" });
+    let ten = format!("Bao_gia_{}{}.xlsx", ten.trim_matches('_'), if noi_bo { "_DAY_DU_CO_GIA_VON" } else { "_REVIEW" });
     Ok(([(header::CONTENT_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ten}\""))], b).into_response())
 }
 

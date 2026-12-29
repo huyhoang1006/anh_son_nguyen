@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "bao_gia_tu_dien"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "axum",
  "calamine",
