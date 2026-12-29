@@ -42,6 +42,8 @@ label.tick input{margin-top:1px}
 .dau h1,.dau .td{margin-right:auto}
 .dau .td{min-width:0}
 .dau .td h1{display:flex;align-items:center;gap:10px}
+.dau .ve{font-size:13px;text-decoration:none;display:inline-block;margin-bottom:2px}
+.dau .ve:hover{text-decoration:underline}
 .dau .td p{color:var(--muc2);margin-top:3px}
 .the{background:var(--giay);border:1px solid var(--vien);border-radius:8px}
 .cuon{overflow-x:auto}
@@ -61,7 +63,7 @@ tbody tr:last-child td{border-bottom:0}
 .trong h2{color:var(--muc);margin-bottom:6px}
 .trong button{margin-top:14px}
 .loc{display:flex;gap:10px;padding:12px;border-bottom:1px solid var(--vien);flex-wrap:wrap;align-items:center}
-.loc input{flex:1 1 260px}.loc select{flex:0 1 230px}
+.loc input{flex:1 1 260px}.loc select{flex:0 1 215px}
 .trang{display:flex;gap:10px;align-items:center;justify-content:flex-end;padding:10px 12px;border-top:1px solid var(--vien)}
 
 /* Bảng giá: mỗi thông số một cột, ô lọc nằm ngay dưới tên cột */
@@ -140,7 +142,7 @@ tbody tr:not(.nhom):not(.thieu):not(.tong):hover td{background:#fafbfe}
 .tong td{font-weight:650;background:#fffbe8}
 
 dialog{border:0;border-radius:10px;padding:0;width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 40px);box-shadow:0 18px 60px #1c244055;color:inherit}
-dialog.rong{width:min(980px,calc(100vw - 32px))}
+dialog.rong{width:min(1080px,calc(100vw - 32px))}
 dialog::backdrop{background:#1c244077}
 .hd{padding:15px 20px;border-bottom:1px solid var(--vien);position:sticky;top:0;background:#fff;z-index:2}
 .hd p{color:var(--muc2);font-size:13px;margin-top:2px}
@@ -153,6 +155,19 @@ dialog::backdrop{background:#1c244077}
 .gy{border:1px solid var(--vien);border-radius:6px;max-height:390px;overflow:auto}
 .gy button{display:grid;grid-template-columns:1fr auto;gap:0 10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--vien2);border-radius:0;padding:7px 10px;white-space:normal}
 .gy button:hover{background:var(--xanh-nhat)}
+.gy button[aria-current]{background:var(--xanh-nhat);box-shadow:inset 3px 0 0 var(--xanh)}
+.gy h3{margin:0;padding:6px 10px;font-size:12px;font-weight:650;color:var(--muc2);background:#f7f8fb;border-bottom:1px solid var(--vien2);position:sticky;top:0}
+.gy img{grid-row:1/3;width:62px;height:46px;object-fit:contain;background:#fff}
+.gy button:has(img){grid-template-columns:62px 1fr auto}
+.gy button:has(img) .q{grid-column:2/4}
+.gy .them-ma{display:block;text-align:center;color:var(--xanh);font-weight:600}
+#chon-ma{display:grid;gap:10px;align-content:start}
+#chon-ma .gy{max-height:max(210px,calc(100vh - 470px))}
+.cac-loc{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px}
+.cac-loc select{padding:4px 6px;height:31px;font-size:13px!important}
+.cac-loc select.dang-loc{border-color:var(--xanh);background:var(--xanh-nhat);color:var(--xanh);font-weight:600}
+.cac-loc .o{font-size:12px;gap:2px;min-width:0}
+.dem{display:flex;justify-content:space-between;min-height:22px;align-items:center;margin:-4px 0 -6px}
 .gy .q{grid-column:1/3;font-size:12.5px;color:var(--muc2)}
 .gy p{padding:16px;color:var(--muc2)}
 .loi{color:var(--do);background:var(--do-nhat);padding:8px 12px;border-radius:6px}

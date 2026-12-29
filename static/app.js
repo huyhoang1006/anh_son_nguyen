@@ -1,6 +1,9 @@
 'use strict';
 const $ = (s, g = document) => g.querySelector(s);
 const chinh = $('#chinh'), hop = $('#hop');
+/** Mỗi tab có khung riêng, chuyển tab chỉ ẩn hiện khung nên việc đang làm dở ở tab kia còn nguyên. */
+const KHUNG = {};
+const khung = t => KHUNG[t] ||= Object.assign(chinh.appendChild(document.createElement('section')), { hidden: true, id: 'tab-' + t });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const tien = n => n == null ? '' : Math.round(n).toLocaleString('vi-VN');
 const ngay = s => (s || '').split('-').reverse().join('/');
@@ -71,13 +74,14 @@ const lay = f => Object.fromEntries(new FormData(f));
 /* ---------- Danh sách báo giá ---------- */
 const TT = { nhap: ['Nháp', 'n-xam'], da_gui: ['Đã gửi', 'n-xanh'], chot: ['Đã chốt', 'n-luc'], truot: ['Không trúng', 'n-do'] };
 const nhanTT = t => `<span class="nhan ${(TT[t] || TT.nhap)[1]}">${(TT[t] || TT.nhap)[0]}</span>`;
-let dsBG = [];
-async function trangBaoGia() {
+let dsBG = [], timBG = '';
+async function trangBaoGia(con = () => true) {
   dsBG = await goi('bao-gia');
-  chinh.innerHTML = `<div class="dau"><h1>Báo giá</h1><button data-act="bg-moi">Tạo báo giá trống</button><button class="ch" data-act="bg-nhap">Nhập biểu của khách (Excel)</button></div>
-  <div class="the">${dsBG.length ? `<div class="loc"><input type="search" id="tim-bg" placeholder="Tìm theo số báo giá, khách hàng, tên biểu" aria-label="Tìm báo giá"></div><div class="cuon"><table><thead><tr><th>Số báo giá</th><th>Khách hàng</th><th>Tên biểu</th><th>Ngày</th><th class="so">Số tủ</th><th class="so">Tổng cộng (gồm VAT)</th><th>Trạng thái</th><th></th></tr></thead><tbody id="ds-bg"></tbody></table></div>`
+  if (!con()) return;
+  khung('bao-gia').innerHTML = `<div class="dau"><h1>Báo giá</h1><button data-act="bg-moi">Tạo báo giá trống</button><button class="ch" data-act="bg-nhap">Nhập biểu của khách (Excel)</button></div>
+  <div class="the">${dsBG.length ? `<div class="loc"><input type="search" id="tim-bg" value="${esc(timBG)}" placeholder="Tìm theo số báo giá, khách hàng, tên biểu" aria-label="Tìm báo giá"></div><div class="cuon"><table><thead><tr><th>Số báo giá</th><th>Khách hàng</th><th>Tên biểu</th><th>Ngày</th><th class="so">Số tủ</th><th class="so">Tổng cộng (gồm VAT)</th><th>Trạng thái</th><th></th></tr></thead><tbody id="ds-bg"></tbody></table></div>`
     : `<div class="trong"><h2>Chưa có báo giá nào</h2><p>Nhập tệp Excel yêu cầu báo giá của khách, phần mềm sẽ tự điền mã và giá theo bảng giá.</p><button class="ch" data-act="bg-nhap">Nhập biểu của khách</button></div>`}</div>`;
-  if (dsBG.length) { veDsBG(''); $('#tim-bg').oninput = e => veDsBG(e.target.value); }
+  if (dsBG.length) { veDsBG(timBG); $('#tim-bg').oninput = e => { timBG = e.target.value; veDsBG(timBG); }; }
 }
 function veDsBG(q) {
   q = q.toLowerCase();
@@ -109,12 +113,17 @@ function hopNhapBieu() {
 let bg = null, tuChon = null, cheDo = 'tu';
 const tatCaDong = () => bg.tu.flatMap(t => t.dong.filter(d => !d.la_nhom).map(d => ({ ...d, tu: t })));
 const timDong = id => { for (const t of bg.tu) { const d = t.dong.find(x => x.id === id); if (d) return { ...d, tu: t }; } };
-async function trangChiTiet(id) {
-  bg = await goi('bao-gia/' + id);
-  tuChon = bg.tu[0]?.id; cheDo = 'tu';
+/** Tủ và chế độ đang xem của từng báo giá, để mở lại là về đúng chỗ. */
+const nhoBG = {};
+async function trangChiTiet(id, con = () => true) {
+  const r = await goi('bao-gia/' + id);
+  if (!con()) return;
+  bg = r;
+  const n = nhoBG[id];
+  tuChon = bg.tu.some(t => t.id === n?.tu) ? n.tu : bg.tu[0]?.id; cheDo = n?.cheDo || 'tu';
   veChiTiet();
 }
-function nhanDong(t) { bg = t; if (!bg.tu.some(x => x.id === tuChon)) tuChon = bg.tu[0]?.id; veChiTiet(); }
+function nhanDong(t) { if (bg?.id !== t.id) return; bg = t; if (!bg.tu.some(x => x.id === tuChon)) tuChon = bg.tu[0]?.id; veChiTiet(); }
 function nhomXuLy() {
   const m = new Map();
   for (const d of tatCaDong()) if (d.don_gia == null || d.trang_thai === 'can_kiem') {
@@ -127,8 +136,9 @@ function veChiTiet() {
   const cuon = $('.ds-tu .cuon-doc')?.scrollTop || 0;
   const xl = nhomXuLy();
   if (cheDo === 'xu_ly' && !xl.length) cheDo = 'tu';
+  nhoBG[bg.id] = { tu: tuChon, cheDo };
   const phu = [bg.khach?.ten || 'Chưa chọn khách hàng', ngay(bg.ngay), bg.tieu_de].filter(Boolean).map(esc).join(' · ');
-  chinh.innerHTML = `<div class="dau"><div class="td"><h1>${esc(bg.so)} ${nhanTT(bg.trang_thai)}</h1><p>${phu}</p></div>
+  khung('bao-gia').innerHTML = `<div class="dau"><div class="td"><a class="ve" href="#/bao-gia">‹ Danh sách báo giá</a><h1>${esc(bg.so)} ${nhanTT(bg.trang_thai)}</h1><p>${phu}</p></div>
     <button data-act="bg-tt">Sửa thông tin</button><button data-act="bg-gia">Cập nhật giá mới</button><button class="ch" data-act="bg-xuat">Xuất Excel</button></div>
   <div class="the tt"><dl><div><dt>Tổng giá vốn</dt><dd>${tien(bg.tong_von)}</dd></div><div><dt>Hệ số giá bán</dt><dd>${soGon(bg.he_so)}</dd></div><div><dt>Tổng giá bán</dt><dd>${tien(bg.tong)}</dd></div><div><dt>Thuế VAT ${soGon(bg.vat)}%</dt><dd>${tien(bg.tien_vat)}</dd></div><div><dt>Tổng cộng gồm VAT</dt><dd>${tien(bg.tong_cong)} đ</dd></div></dl>
   ${xl.length ? `<div class="canh"><span>${bg.thieu ? `<b>${bg.thieu} dòng chưa có giá</b>, tổng tiền chưa đủ. ` : ''}${bg.can_kiem ? `${bg.can_kiem} dòng cần kiểm lại mã.` : ''}</span><button class="nho" data-act="xu-ly">${cheDo === 'xu_ly' ? 'Quay lại từng tủ' : 'Xử lý lần lượt'}</button></div>` : ''}</div>
@@ -175,7 +185,7 @@ function hopDong(d, tuId) {
       ${o('Ghi chú (có in ra Excel)', 'ghi_chu', d.ghi_chu)}
       ${giong.length > 1 ? `<label class="tick"><input type="checkbox" name="ap_dung" ${lo ? '' : 'checked'}>Áp dụng mã và giá cho cả ${giong.length} dòng cùng mô tả trong báo giá này</label>` : ''}
       <label class="tick"><input type="checkbox" name="nho">Ghi nhớ mã và giá cho các báo giá sau</label></div>
-      <div><label class="o">Chọn từ bảng giá<input type="search" id="tim-gy" placeholder="Gõ mã, SKU hoặc thông số, ví dụ: NXM 100A"></label><div class="gy" id="gy"><p>Đang tìm…</p></div></div></div>`,
+      <div id="chon-ma"></div></div>`,
     nut: moi ? 'Thêm' : 'Lưu',
     async luu(f) {
       const v = lay(f);
@@ -184,23 +194,98 @@ function hopDong(d, tuId) {
       bao(moi ? 'Đã thêm vật tư' : 'Đã lưu');
     }
   });
-  const f = $('form', hop), gy = $('#gy');
-  let lan = 0, cho;
-  const tai = async () => {
-    const n = ++lan, q = $('#tim-gy').value.trim(), mt = f.mo_ta.value.trim();
-    if (!q && !mt) { gy.innerHTML = '<p>Nhập mô tả để xem mã gợi ý.</p>'; return; }
-    try {
-      const r = await goi('goi-y?' + new URLSearchParams(q ? { q } : { mo_ta: mt }));
+  const f = $('form', hop);
+  const cm = chonMa($('#chon-ma'), {
+    mo_ta: () => f.mo_ta.value.trim(), ma: () => f.ma.value.trim(),
+    chon(g) { f.ma.value = g.ma; f.hang.value = g.hang; f.don_gia.value = tien(g.gia); if (moi && g.don_vi && !f.don_vi.value.trim()) f.don_vi.value = g.don_vi; },
+  });
+  let cho; f.mo_ta.oninput = () => { clearTimeout(cho); cho = setTimeout(cm.moTaDoi, 300); };
+}
+/**
+ * Bộ chọn mã: các danh sách sổ xuống nối nhau (nhóm, dòng, số cực, dòng điện...) cộng ô gõ tự do.
+ * Chọn ô nào thì các ô còn lại chỉ còn giá trị có hàng, nên không bao giờ phải dò cả nghìn mã.
+ */
+function chonMa(goc, { mo_ta, ma, chon }) {
+  goc.innerHTML = `<h2>Chọn từ bảng giá</h2><input type="search" id="tim-gy" placeholder="Gõ mã, SKU hoặc thông số" aria-label="Gõ để tìm trong bảng giá"><div class="cac-loc" id="cac-loc"></div><div class="dem"><span id="dem-gy" class="mo nh"></span><button type="button" class="lk nh" id="ve-goi-y" hidden>Về gợi ý theo mô tả</button></div><div class="gy" id="gy"></div>`;
+  const st = { q: '', nhom: '', dong: '', loc: {}, trang: 0 }, gy = $('#gy', goc), tim = $('#tim-gy', goc);
+  let lan = 0, cho, goiY = [], tuDong = true, hien = [], thuTu = [], dem = {};
+  const muc = g => `<button type="button" data-i="${hien.push(g) - 1}" ${g.ma === ma() ? 'aria-current="true"' : ''}>${g.tep?.find(t => t.anh) ? `<img src="${urlTep(g.tep.find(t => t.anh))}" alt="" loading="lazy">` : ''}<span class="ma">${esc(g.ma)}</span><b class="so">${tien(g.gia)}</b><span class="q">${esc(g.quy_cach?.replaceAll('; ', ' · ') ?? thuTu.concat(Object.keys(g.ts).filter(k => !thuTu.includes(k))).filter(k => g.ts[k]).map(k => k === 'Mô tả' ? g.ts[k] : `${k}: ${g.ts[k]}`).join(' · '))}</span></button>`;
+  async function tai(themTrang) {
+    const n = ++lan;
+    if (!themTrang) st.trang = 0;
+    const co = st.q || st.nhom;
+    const r = await goi('vat-tu?' + new URLSearchParams({ q: st.q, nhom: st.nhom, dong: st.dong, loc: JSON.stringify(st.loc), trang: st.trang, sl: co ? 40 : 0 }));
+    if (n !== lan || !goc.isConnected) return;
+    thuTu = r.cot.map(c => c.ten); dem = r.nhom;
+    // Ô lọc: nhóm và dòng luôn có, thêm tối đa 6 thông số còn phân biệt được các mã.
+    const cot = r.cot.filter(c => c.ten !== 'Remark' && (st.loc[c.ten] || c.loc.length > 1)).slice(0, 6);
+    const oLoc = (nhan, k, ds, tat, khoa) => `<label class="o">${esc(nhan)}<select data-k="${esc(k)}" class="${(k === '@nhom' ? st.nhom : k === '@dong' ? st.dong : st.loc[k]) ? 'dang-loc' : ''}" ${khoa ? 'disabled' : ''}>${luaChon(ds, k === '@nhom' ? st.nhom : k === '@dong' ? st.dong : st.loc[k], tat)}</select></label>`;
+    const sp = Object.entries(r.dong_sp).sort((a, b) => b[1] - a[1]);
+    $('#cac-loc', goc).innerHTML = oLoc('Nhóm', '@nhom', Object.entries(r.nhom), 'Chọn nhóm') + oLoc('Dòng sản phẩm', '@dong', sp, 'Tất cả', !st.nhom || sp.length < 2 && !st.dong) + (co ? cot.map(c => oLoc(c.ten, c.ten, c.loc, 'Tất cả')).join('') : '');
+    $('#ve-goi-y', goc).hidden = tuDong || !goiY.length;
+    const tren = tuDong ? goiY.slice(0, 5) : [], trung = new Set(tren.map(g => g.ma));
+    if (!themTrang) { hien = []; gy.innerHTML = tren.length ? `<h3>Phù hợp với mô tả</h3>${tren.map(muc).join('')}` : ''; }
+    gy.querySelector('.them-ma')?.remove();
+    const ds = r.dong.filter(g => !trung.has(g.ma));
+    $('#dem-gy', goc).textContent = co ? `${tien(r.tong)} mã khớp bộ lọc` : '';
+    if (!co) gy.insertAdjacentHTML('beforeend', `<p>${tren.length ? '' : mo_ta() ? 'Chưa tìm được mã theo mô tả. ' : ''}Chọn nhóm hàng ở trên hoặc gõ vài ký tự của mã.</p>`);
+    else if (!r.tong) gy.insertAdjacentHTML('beforeend', '<p>Không có mã nào khớp. Bỏ bớt một ô lọc, hoặc tự nhập mã và giá ở bên trái.</p>');
+    else {
+      if (tren.length && ds.length && !themTrang) gy.insertAdjacentHTML('beforeend', '<h3>Các mã khác cùng bộ lọc</h3>');
+      gy.insertAdjacentHTML('beforeend', ds.map(muc).join(''));
+      const con = r.tong - (st.trang + 1) * 40;
+      if (con > 0) gy.insertAdjacentHTML('beforeend', `<button type="button" class="them-ma">Xem thêm, còn ${tien(con)} mã</button>`);
+    }
+    if (!themTrang) gy.scrollTop = 0;
+  }
+  const chay = p => tai(p).catch(x => { gy.innerHTML = `<p>${esc(x.message)}</p>`; });
+  async function theoMoTa() {
+    tuDong = true; Object.assign(st, { q: '', nhom: '', dong: '', loc: {} }); tim.value = '';
+    const n = ++lan; goiY = [];
+    if (mo_ta() || ma()) try {
+      const r = await goi('goi-y?' + new URLSearchParams({ mo_ta: mo_ta(), ma: ma() }));
       if (n !== lan) return;
-      gy.innerHTML = r.ds.map((g, i) => `<button type="button" data-i="${i}"><span class="ma">${esc(g.ma)}</span><b class="so">${tien(g.gia)}</b><span class="q">${esc([g.nhom, g.hang, g.quy_cach].filter(Boolean).join(' · '))}</span></button>`).join('') || `<p>${q ? 'Không có mã nào khớp.' : 'Không có mã gợi ý. Hãy tìm ở ô trên hoặc tự nhập giá.'}</p>`;
-      gy.onclick = e => { const b = e.target.closest('[data-i]'); if (!b) return; const g = r.ds[b.dataset.i]; f.ma.value = g.ma; f.hang.value = g.hang; f.don_gia.value = tien(g.gia); };
-    } catch (x) { gy.innerHTML = `<p>${esc(x.message)}</p>`; }
+      goiY = r.ds; if (r.bo) Object.assign(st, { nhom: r.bo.nhom, loc: r.bo.loc });
+    } catch { /* vẫn chọn tay được */ }
+    chay();
+  }
+  tim.oninput = () => {
+    clearTimeout(cho);
+    cho = setTimeout(() => {
+      // Bắt đầu gõ là tìm trên toàn bảng giá, bỏ các ô lọc do máy chọn sẵn; ô lọc người dùng tự chọn thì giữ.
+      if (tuDong) Object.assign(st, { nhom: '', dong: '', loc: {} });
+      tuDong = false; st.q = tim.value.trim(); chay();
+    }, 200);
   };
-  const doi = () => { clearTimeout(cho); cho = setTimeout(tai, 250); };
-  $('#tim-gy').oninput = doi; f.mo_ta.oninput = () => { if (!$('#tim-gy').value) doi(); };
-  // Enter trong ô tìm không được lưu nhầm.
-  $('#tim-gy').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
-  tai();
+  tim.onkeydown = e => {
+    if (e.key === 'Enter') e.preventDefault();
+    if (e.key === 'ArrowDown') { e.preventDefault(); $('[data-i]', gy)?.focus(); }
+  };
+  $('#cac-loc', goc).onchange = async e => {
+    const k = e.target.dataset.k, v = e.target.value;
+    tuDong = false;
+    if (k === '@nhom') { Object.assign(st, { nhom: v, dong: '', loc: {} }); if (v && !dem[v]) tim.value = st.q = ''; }
+    else if (k === '@dong') { st.dong = v; st.loc = {}; }
+    else if (v) st.loc[k] = v; else delete st.loc[k];
+    await chay();
+    [...goc.querySelectorAll('select')].find(x => x.dataset.k === k)?.focus();
+  };
+  gy.onclick = e => {
+    if (e.target.closest('.them-ma')) { st.trang++; chay(true); return; }
+    const b = e.target.closest('[data-i]'); if (!b) return;
+    chon(hien[b.dataset.i]);
+    for (const x of gy.querySelectorAll('[aria-current]')) x.removeAttribute('aria-current');
+    b.setAttribute('aria-current', 'true');
+  };
+  gy.onkeydown = e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const ds = [...gy.querySelectorAll('button')], i = ds.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+    i < 0 ? tim.focus() : ds[i]?.focus();
+  };
+  $('#ve-goi-y', goc).onclick = theoMoTa;
+  theoMoTa();
+  return { moTaDoi() { if (tuDong) theoMoTa(); } };
 }
 function hopTu(t) {
   const x = t || { ten: '', ma: '', hang: '', don_vi: 'Tủ', so_luong: 1, he_so: null, ghi_chu: '' };
@@ -259,13 +344,16 @@ function hopXuat() {
 }
 
 /* ---------- Bảng giá ---------- */
-let bang = { q: '', nhom: '', trang: 0, loc: {}, cot: [], dong: [] };
+let bang = { q: '', nhom: '', sp: '', trang: 0, loc: {}, cot: [], dong: [] };
 async function trangBangGia() {
-  chinh.innerHTML = `<div class="dau"><h1>Bảng giá</h1><button data-act="vt-moi">Thêm mã hàng</button><button class="ch" data-act="vt-nhap">Nhập bảng giá mới (Excel)</button></div>
-    <div class="the"><div class="loc"><select id="loc-nhom" aria-label="Lọc theo nhóm"></select><input type="search" id="tim-vt" placeholder="Tìm mã, SKU hoặc thông số, ví dụ: NXM 100A" value="${esc(bang.q)}" aria-label="Tìm mã hàng"><button data-act="vt-bo-loc" id="bo-loc" hidden>Bỏ lọc cột</button><span class="mo" id="dem-vt"></span></div><div class="cuon"><table class="bang-gia"><thead id="dau-vt"></thead><tbody id="ds-vt"></tbody></table></div><div class="trang" id="trang-vt"></div></div>`;
+  khung('bang-gia').innerHTML = `<div class="dau"><h1>Bảng giá</h1><button data-act="vt-moi">Thêm mã hàng</button><button class="ch" data-act="vt-nhap">Nhập bảng giá mới (Excel)</button></div>
+    <div class="the"><div class="loc"><select id="loc-nhom" aria-label="Lọc theo nhóm"></select><select id="loc-dong" aria-label="Lọc theo dòng sản phẩm"></select><input type="search" id="tim-vt" placeholder="Tìm mã, SKU hoặc thông số, ví dụ: NXM 100A" value="${esc(bang.q)}" aria-label="Tìm mã hàng"><button data-act="vt-bo-loc" id="bo-loc" hidden>Bỏ lọc cột</button><span class="mo" id="dem-vt"></span></div><div class="cuon"><table class="bang-gia"><thead id="dau-vt"></thead><tbody id="ds-vt"></tbody></table></div><div class="trang" id="trang-vt"></div></div>`;
   let cho;
   $('#tim-vt').oninput = e => { clearTimeout(cho); cho = setTimeout(() => { bang.q = e.target.value; bang.trang = 0; taiBang(); }, 200); };
-  $('#loc-nhom').onchange = e => { bang.nhom = e.target.value; bang.trang = 0; bang.loc = {}; taiBang(); };
+  $('#loc-nhom').onchange = e => {
+    bang.nhom = e.target.value; if (bang.nhom && !bang.dem[bang.nhom]) $('#tim-vt').value = bang.q = '';
+    bang.sp = ''; bang.trang = 0; bang.loc = {}; taiBang(); };
+  $('#loc-dong').onchange = e => { bang.sp = e.target.value; bang.trang = 0; bang.loc = {}; taiBang(); };
   $('#dau-vt').onchange = e => {
     const c = e.target.dataset.cot; if (!c) return;
     if (e.target.value) bang.loc[c] = e.target.value; else delete bang.loc[c];
@@ -274,6 +362,8 @@ async function trangBangGia() {
   await taiBang();
 }
 let lanBang = 0;
+/** Các mục của một danh sách sổ xuống, kèm số mã còn lại nếu chọn mục đó. */
+const luaChon = (ds, chon, tat) => `<option value="">${esc(tat)}</option>` + ds.map(([v, n]) => `<option value="${esc(v)}" ${v === chon ? 'selected' : ''}>${esc(v || '(không nhóm)')} (${tien(n)})</option>`).join('');
 const urlTep = (t, tai) => `/api/tep/${t.id}?v=${t.v}${tai ? '&tai=1' : ''}`;
 const duoi = ten => (/\.([^.]{1,5})$/.exec(ten)?.[1] || 'tệp').toUpperCase();
 /** Ô đính kèm trong bảng: ảnh hiện luôn, tệp khác hiện loại tệp. Bấm vào để xem đủ, thêm hoặc xóa. */
@@ -316,16 +406,19 @@ function hopTep(d) {
   ve();
 }
 async function taiBang() {
-  const n = ++lanBang, r = await goi('vat-tu?' + new URLSearchParams({ q: bang.q, nhom: bang.nhom, trang: bang.trang, loc: JSON.stringify(bang.loc) }));
+  const n = ++lanBang, r = await goi('vat-tu?' + new URLSearchParams({ q: bang.q, nhom: bang.nhom, dong: bang.sp, trang: bang.trang, loc: JSON.stringify(bang.loc) }));
   if (n !== lanBang || !$('#ds-vt')) return;
   // Cột mô tả rất rộng, trang nào không có dòng nào ghi mô tả thì ẩn đi.
   if (!r.dong.some(d => d.ts['Mô tả'])) r.cot = r.cot.filter(c => c.ten !== 'Mô tả');
-  bang.dong = r.dong; bang.cot = r.cot.map(c => c.ten);
+  bang.dem = r.nhom; bang.dong = r.dong; bang.cot = r.cot.map(c => c.ten);
   const tatCa = !bang.nhom, khac = d => Object.entries(d.ts).filter(([k]) => !bang.cot.includes(k)).map(([k, v]) => k === 'Mô tả' ? v : `${k}: ${v}`).join(' · ');
-  $('#loc-nhom').innerHTML = `<option value="">Tất cả nhóm</option>` + Object.entries(r.nhom).map(([k, v]) => `<option value="${esc(k)}" ${k === bang.nhom ? 'selected' : ''}>${esc(k || '(không nhóm)')} (${v})</option>`).join('');
+  $('#loc-nhom').innerHTML = luaChon(Object.entries(r.nhom), bang.nhom, 'Tất cả nhóm');
+  const sp = Object.entries(r.dong_sp).sort((a, b) => b[1] - a[1]);
+  $('#loc-dong').innerHTML = luaChon(sp, bang.sp, bang.nhom ? 'Tất cả dòng sản phẩm' : 'Chọn nhóm để xem dòng');
+  $('#loc-dong').disabled = !bang.nhom || sp.length < 2 && !bang.sp;
   $('#dem-vt').textContent = tien(r.tong) + ' mã';
   $('#bo-loc').hidden = !Object.keys(bang.loc).length;
-  $('#dau-vt').innerHTML = `<tr>${tatCa ? '<th class="trai">Nhóm</th>' : ''}<th class="trai">SKU</th><th class="trai">Mã hàng</th>${r.cot.map(c => `<th class="${c.ten === 'Mô tả' ? 'trai' : ''}">${esc(c.ten)}${c.loc.length ? `<select data-cot="${esc(c.ten)}" class="${bang.loc[c.ten] ? 'dang-loc' : ''}" aria-label="Lọc cột ${esc(c.ten)}"><option value="">Tất cả</option>${c.loc.map(v => `<option ${v === bang.loc[c.ten] ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : ''}</th>`).join('')}${tatCa ? '<th class="trai">Thông số khác</th>' : ''}<th>Hình, tệp</th><th>Hãng</th><th>ĐVT</th><th class="so">Giá vốn</th><th></th></tr>`;
+  $('#dau-vt').innerHTML = `<tr>${tatCa ? '<th class="trai">Nhóm</th>' : ''}<th class="trai">SKU</th><th class="trai">Mã hàng</th>${r.cot.map(c => `<th class="${c.ten === 'Mô tả' ? 'trai' : ''}">${esc(c.ten)}${c.loc.length ? `<select data-cot="${esc(c.ten)}" class="${bang.loc[c.ten] ? 'dang-loc' : ''}" aria-label="Lọc cột ${esc(c.ten)}"><option value="">Tất cả</option>${c.loc.map(([v]) => `<option ${v === bang.loc[c.ten] ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : ''}</th>`).join('')}${tatCa ? '<th class="trai">Thông số khác</th>' : ''}<th>Hình, tệp</th><th>Hãng</th><th>ĐVT</th><th class="so">Giá vốn</th><th></th></tr>`;
   $('#ds-vt').innerHTML = r.dong.map(d => `<tr>${tatCa ? `<td class="trai">${esc(d.nhom)}</td>` : ''}<td class="trai">${esc(d.sku)}</td><td class="ma">${esc(d.ma)}</td>${bang.cot.map(c => `<td class="${c === 'Mô tả' ? 'dai' : ''}">${esc(d.ts[c])}</td>`).join('')}${tatCa ? `<td class="mo nh dai">${esc(khac(d))}</td>` : ''}<td class="o-tep">${veTep(d)}</td><td>${esc(d.hang)}</td><td>${esc(d.don_vi)}</td><td class="so"><b>${tien(d.gia)}</b></td><td><div class="tac an"><button data-act="vt-sua" data-id="${d.id}">Sửa</button><button class="xoa" data-act="vt-xoa" data-id="${d.id}">Xóa</button></div></td></tr>`).join('') || `<tr><td colspan="${bang.cot.length + 9}" class="trong">${Object.keys(r.nhom).length ? 'Không có mã nào khớp' : 'Chưa có bảng giá. Hãy nhập tệp Excel bảng giá của hãng.'}</td></tr>`;
   const cuoi = Math.max(0, Math.ceil(r.tong / 100) - 1);
   $('#trang-vt').innerHTML = cuoi ? `<button data-act="vt-truoc" ${bang.trang ? '' : 'disabled'}>Trang trước</button><span>Trang ${bang.trang + 1}/${cuoi + 1}</span><button data-act="vt-sau" ${bang.trang < cuoi ? '' : 'disabled'}>Trang sau</button>` : '';
@@ -376,7 +469,7 @@ function hopNhapGia() {
 let dsKH = [];
 async function trangKhach() {
   dsKH = await goi('khach-hang');
-  chinh.innerHTML = `<div class="dau"><h1>Khách hàng</h1><button class="ch" data-act="kh-moi">Thêm khách hàng</button></div><div class="the cuon">${dsKH.length ? `<table><thead><tr><th>Tên khách hàng</th><th>Người đại diện</th><th>Địa chỉ</th><th>Điện thoại</th><th>Email</th><th>Mã số thuế</th><th></th></tr></thead><tbody>${dsKH.map(k => `<tr><td><b>${esc(k.ten)}</b>${k.ghi_chu ? `<br><span class="mo nh">${esc(k.ghi_chu)}</span>` : ''}</td><td>${esc(k.dai_dien)}</td><td>${esc(k.dia_chi)}</td><td>${esc(k.sdt)}</td><td>${esc(k.email)}</td><td>${esc(k.mst)}</td><td><div class="tac an"><button data-act="kh-sua" data-id="${k.id}">Sửa</button><button class="xoa" data-act="kh-xoa" data-id="${k.id}">Xóa</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="trong"><h2>Chưa có khách hàng nào</h2><p>Lưu khách hàng để điền nhanh vào trang bìa báo giá.</p></div>'}</div>`;
+  khung('khach-hang').innerHTML = `<div class="dau"><h1>Khách hàng</h1><button class="ch" data-act="kh-moi">Thêm khách hàng</button></div><div class="the cuon">${dsKH.length ? `<table><thead><tr><th>Tên khách hàng</th><th>Người đại diện</th><th>Địa chỉ</th><th>Điện thoại</th><th>Email</th><th>Mã số thuế</th><th></th></tr></thead><tbody>${dsKH.map(k => `<tr><td><b>${esc(k.ten)}</b>${k.ghi_chu ? `<br><span class="mo nh">${esc(k.ghi_chu)}</span>` : ''}</td><td>${esc(k.dai_dien)}</td><td>${esc(k.dia_chi)}</td><td>${esc(k.sdt)}</td><td>${esc(k.email)}</td><td>${esc(k.mst)}</td><td><div class="tac an"><button data-act="kh-sua" data-id="${k.id}">Sửa</button><button class="xoa" data-act="kh-xoa" data-id="${k.id}">Xóa</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="trong"><h2>Chưa có khách hàng nào</h2><p>Lưu khách hàng để điền nhanh vào trang bìa báo giá.</p></div>'}</div>`;
 }
 function hopKhach(k) {
   const x = k || {};
@@ -391,7 +484,7 @@ function hopKhach(k) {
 let dsGN = [];
 async function trangGhiNho() {
   dsGN = await goi('ghi-nho');
-  chinh.innerHTML = `<div class="dau"><h1>Ghi nhớ</h1><button class="ch" data-act="gn-moi">Thêm ghi nhớ</button></div><p class="mo" style="margin:-8px 0 14px;max-width:80ch">Gặp đúng mô tả này trong biểu của khách, phần mềm dùng luôn mã và giá dưới đây thay vì tự dò. Mã có trong bảng giá thì lấy giá của bảng giá.</p>
+  khung('ghi-nho').innerHTML = `<div class="dau"><h1>Ghi nhớ</h1><button class="ch" data-act="gn-moi">Thêm ghi nhớ</button></div><p class="mo" style="margin:-8px 0 14px;max-width:80ch">Gặp đúng mô tả này trong biểu của khách, phần mềm dùng luôn mã và giá dưới đây thay vì tự dò. Mã có trong bảng giá thì lấy giá của bảng giá.</p>
   <div class="the cuon">${dsGN.length ? `<table><thead><tr><th>Mô tả thiết bị</th><th>Mã hàng</th><th>Hãng</th><th class="so">Giá vốn sẽ dùng</th><th></th></tr></thead><tbody>${dsGN.map(k => `<tr><td class="mt">${esc(k.mo_ta)}</td><td class="ma">${veMa(k.ma)}</td><td>${esc(k.hang)}</td><td class="so"><b>${tien(k.gia_bang ?? k.gia)}</b>${k.gia_bang != null ? '<br><span class="mo nh">theo bảng giá</span>' : ''}</td><td><div class="tac an"><button data-act="gn-sua" data-id="${k.id}">Sửa</button><button class="xoa" data-act="gn-xoa" data-id="${k.id}">Xóa</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="trong"><h2>Chưa ghi nhớ gì</h2><p>Khi sửa một vật tư, chọn ô “Ghi nhớ mã và giá cho các báo giá sau”.</p></div>'}</div>`;
 }
 function hopGhiNho(k) {
@@ -408,7 +501,7 @@ const dkHang = d => `<div class="dk"><input data-dk="ten" value="${esc(d.ten)}" 
 async function trangCaiDat() {
   const [c, sk] = await Promise.all([goi('cai-dat'), goi('suc-khoe')]);
   const h = (t, ten) => `<div><b>${ten}</b><div class="kh">${c.hinh.includes(t) ? `<img src="/api/hinh/${t}?${Date.now()}" alt="${ten}">` : 'Chưa có ảnh'}</div><div class="hang"><button type="button" data-act="hinh" data-t="${t}">${c.hinh.includes(t) ? 'Thay ảnh' : 'Chọn ảnh'}</button>${c.hinh.includes(t) ? `<button type="button" class="xoa" data-act="hinh-xoa" data-t="${t}">Xóa</button>` : ''}</div></div>`;
-  chinh.innerHTML = `<form id="cd"><div class="dau dinh"><h1>Cài đặt</h1><button class="ch" type="submit">Lưu cài đặt</button></div><div class="cd"><div class="cot">
+  khung('cai-dat').innerHTML = `<form id="cd"><div class="dau dinh"><h1>Cài đặt</h1><button class="ch" type="submit">Lưu cài đặt</button></div><div class="cd"><div class="cot">
   <section class="the"><h2>Cách tính giá</h2><p class="mo nh">Hệ số và thuế áp dụng cho báo giá tạo mới. Báo giá cũ sửa ở nút “Sửa thông tin”.</p>
     <div class="luoi">${o('Hệ số giá bán', 'he_so', String(c.he_so).replace('.', ','))}${o('Thuế VAT (%)', 'vat', String(c.vat).replace('.', ','))}<label class="o">Làm tròn giá bán mỗi tủ<select name="lam_tron">${[1, 100, 1000, 10000, 100000].map(x => `<option value="${x}" ${x === c.lam_tron ? 'selected' : ''}>${tien(x)} đồng</option>`).join('')}</select></label></div>
     <div class="luoi">${o('Phần đầu số báo giá', 'tien_to_so', c.tien_to_so)}<label class="o">Khung MCCB nhỏ nhất khi tự chọn<select name="khung_mccb">${[63, 125, 160, 250].map(x => `<option value="${x}" ${x === c.khung_mccb ? 'selected' : ''}>${x}A</option>`).join('')}</select></label></div></section>
@@ -516,16 +609,39 @@ chinh.addEventListener('change', e => {
 chinh.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.o) e.target.blur(); });
 
 /* ---------- Điều hướng ---------- */
+const TRANG = { 'bao-gia': (con, id) => id ? trangChiTiet(id, con) : trangBaoGia(con), 'bang-gia': trangBangGia, 'khach-hang': trangKhach, 'ghi-nho': trangGhiNho, 'cai-dat': trangCaiDat };
+const diaChi = {}, cuon = {}, lanVe = {};
+let dangO = null;
 async function di() {
   if (hop.open) hop.close();
-  const [, trang = 'bao-gia', id] = location.hash.split('/');
-  for (const a of document.querySelectorAll('#nav a')) { const c = a.getAttribute('href') === '#/' + trang; a.classList.toggle('chon', c); c ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); }
-  chinh.innerHTML = '<div class="dang">Đang tải…</div>';
+  const h = location.hash || '#/bao-gia', [, t, so] = h.split('/'), tab = TRANG[t] ? t : 'bao-gia', id = Number(so) || 0;
+  if (dangO) cuon[dangO] = scrollY;
+  dangO = h;
+  const cu = diaChi[tab] === h;
+  diaChi[tab] = h;
+  for (const a of document.querySelectorAll('#nav a')) {
+    const x = a.dataset.tab, c = x === tab;
+    // Tab đang mở thì bấm lần nữa để về đầu tab; tab khác thì quay lại đúng chỗ đang làm.
+    a.href = c ? '#/' + x : diaChi[x] || '#/' + x;
+    a.classList.toggle('chon', c); c ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  }
+  const k = khung(tab), lan = lanVe[tab] = (lanVe[tab] || 0) + 1, con = () => lanVe[tab] === lan;
+  for (const x of Object.values(KHUNG)) x.hidden = x !== k;
+  const veCho = () => { if (dangO === h) scrollTo(0, cuon[h] || 0); };
+  if (cu) veCho();
+  // Bảng giá và Cài đặt giữ nguyên như lúc rời đi, kể cả phần đang gõ dở. Các tab khác lấy lại số liệu mới rồi vẽ đúng chỗ cũ.
+  if (cu && ['bang-gia', 'cai-dat'].includes(tab) && k.dataset.xong) return;
+  if (!cu) k.innerHTML = '<div class="dang">Đang tải…</div>';
   try {
-    await (trang === 'bang-gia' ? trangBangGia() : trang === 'khach-hang' ? trangKhach() : trang === 'ghi-nho' ? trangGhiNho() : trang === 'cai-dat' ? trangCaiDat() : id ? trangChiTiet(Number(id)) : trangBaoGia());
-    window.scrollTo(0, 0);
-  } catch (x) { chinh.innerHTML = `<div class="trong"><h2>Không mở được trang này</h2><p>${esc(x.message)}</p><p style="margin-top:12px"><a href="#/bao-gia">Về danh sách báo giá</a></p></div>`; }
+    await TRANG[tab](con, id);
+    if (con()) { k.dataset.xong = 1; veCho(); }
+  } catch (x) {
+    if (!con()) return;
+    delete k.dataset.xong; diaChi[tab] = null;
+    k.innerHTML = `<div class="trong"><h2>Không mở được trang này</h2><p>${esc(x.message)}</p><p style="margin-top:12px"><a href="#/bao-gia">Về danh sách báo giá</a></p></div>`;
+  }
 }
+history.scrollRestoration = 'manual';
 window.addEventListener('hashchange', di);
 di();
 // Hỏi bản mới lúc mở phần mềm. Không có mạng thì bỏ qua, không làm phiền người dùng.

@@ -101,7 +101,7 @@ pub fn tai_kho(c: &Connection) -> Result<Kho> {
                 id: r.get(0)?, don_vi: r.get(5)?, gia: r.get(6)?,
                 t: khop::phan_tich_ma(&ma, &qc, r.get(8)?, &icu_ho),
                 tim: khop::bo_dau(&format!("{ma} {sku} {nhom} {hang} {qc}")),
-                nhom, sku, ma, hang, quy_cach: qc, ts: vec![],
+                nhom, sku, ma, hang, quy_cach: qc, ts: vec![], dong_sp: String::new(),
             })
         })?.collect::<Result<Vec<_>>>()?;
     let mut nho = HashMap::new();

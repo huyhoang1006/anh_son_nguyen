@@ -149,8 +149,30 @@ fn tu_ma(p: &SanPham, b: &mut Bo) {
     }
 }
 
+/// Dòng sản phẩm, chia giống các trang trong tệp thông số của Chint.
+pub fn dong_san_pham(ma: &str, nhom: &str) -> String {
+    static BO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:base|lock|auxiliary|accessory bag)\s+").unwrap());
+    static DONG_SP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:BH-0\.66|NXA|NVF2G-S|[A-Za-z]+\d*[A-Za-z]*)").unwrap());
+    let ma = BO.replace(ma, "");
+    let Some(x) = DONG_SP.find(&ma) else { return "Khác".into() };
+    let x = x.as_str().to_uppercase();
+    // Phụ kiện có quá nhiều số hiệu, chỉ lấy phần chữ: SHT21, SHT22 -> SHT.
+    if nhom.to_lowercase().contains("accessory") && !x.starts_with("NX") {
+        let chu: String = x.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        if !chu.is_empty() { return chu }
+    }
+    x
+}
+
 /// Điền cột thông số cho toàn bộ bảng giá.
 pub fn dien(sp: &mut [SanPham]) {
+    // Tệp giá ghi một nhóm theo hai kiểu chữ ("Other Relay", "Other relay"): gộp về kiểu gặp nhiều hơn.
+    let mut dem: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    for p in sp.iter() { *dem.entry(p.nhom.to_lowercase()).or_default().entry(p.nhom.clone()).or_default() += 1 }
+    for p in sp.iter_mut() {
+        if let Some((t, _)) = dem[&p.nhom.to_lowercase()].iter().max_by_key(|x| (*x.1, x.0.as_str())) { p.nhom = t.clone() }
+        p.dong_sp = dong_san_pham(&p.ma, &p.nhom);
+    }
     // Khả năng cắt theo họ; None là trong họ có nhiều giá trị khác nhau nên không suy ra.
     let mut ho: HashMap<(String, &str), Option<String>> = HashMap::new();
     let can = |p: &SanPham| matches!(p.t.loai, Loai::Acb | Loai::Mccb | Loai::Elcb);
@@ -184,6 +206,14 @@ pub fn dien(sp: &mut [SanPham]) {
 #[cfg(test)]
 mod kiem_tra {
     use super::*;
+    #[test]
+    fn chia_dong() {
+        for (m, n, d) in [("NXM-125S/3300 100A", "MCCB", "NXM"), ("NXMLE-125S/3300 70A C", "MCCB", "NXMLE"), ("NXA16N06-MD3-AC220/230/240TP", "ACB", "NXA"),
+            ("NVF2G-S-1.5/PS4", "VFD", "NVF2G-S"), ("NVF5-0.4/TD2", "VFD", "NVF5"), ("BH-0.66 30Ⅰ 150/5A", "Transformer", "BH-0.66"), ("BASE RT28N-32 1P", "Fuse", "RT28N"),
+            ("SHT21-M8 AC220-240V", "MCCB accessory", "SHT"), ("123", "", "Khác")] {
+            assert_eq!(dong_san_pham(m, n), d, "{m}");
+        }
+    }
     #[test]
     fn tach_va_ghep() {
         let b = tach("Pole: 3; Current (A): 630; Type: FIXED");

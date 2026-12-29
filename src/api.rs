@@ -87,9 +87,11 @@ fn bat_buoc(s: &str, ten: &str) -> Result<(), Loi> {
 // ---------- Vật tư (bảng giá) ----------
 #[derive(Deserialize)]
 struct Tim {
-    #[serde(default)] q: String, #[serde(default)] nhom: String, #[serde(default)] trang: usize,
+    #[serde(default)] q: String, #[serde(default)] nhom: String, #[serde(default)] dong: String, #[serde(default)] trang: usize,
     /// Bộ lọc theo cột, dạng JSON: {"Pole":"3P"}.
     #[serde(default)] loc: String,
+    /// Số mã mỗi trang, mặc định 100.
+    sl: Option<usize>,
 }
 
 /// So sánh để xếp giá trị trong bộ lọc: số xếp theo độ lớn, chữ xếp sau.
@@ -98,34 +100,60 @@ fn khoa_xep(v: &str) -> (bool, i64, String) {
     n.parse::<f64>().map_or((true, 0, v.to_string()), |x| (false, (x * 1000.0) as i64, v.to_string()))
 }
 
+/// Tìm và lọc bảng giá. Mỗi danh sách lọc chỉ gồm giá trị còn cho ra kết quả theo các ô lọc khác, kèm số mã,
+/// nên chọn kiểu gì cũng không rơi vào ngõ cụt.
 async fn vt_ds(State(a): S, Query(t): Query<Tim>) -> Json<Value> {
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::{BTreeMap, BTreeSet};
     let k = a.kho();
+    let loc: HashMap<String, String> = serde_json::from_str(&t.loc).unwrap_or_default();
+    let dat = |p: &khop::SanPham, tru: &str| loc.iter().all(|(c, v)| c == tru || thong_so::lay(&p.ts, c) == Some(v));
+    let trong_nhom = |p: &khop::SanPham| t.nhom.is_empty() || p.nhom == t.nhom;
+    let trong_dong = |p: &khop::SanPham| t.dong.is_empty() || p.dong_sp == t.dong;
+
+    let theo_chu = k.tim(&t.q, "");
     let mut nhom: BTreeMap<&str, usize> = Default::default();
-    for p in &k.sp { *nhom.entry(&p.nhom).or_default() += 1 }
-    // Chọn một nhóm thì hiện đủ các cột của nhóm đó; xem tất cả thì chỉ hiện các cột chung.
-    let mut gia_tri: HashMap<&str, HashSet<&str>> = HashMap::new();
-    for p in k.sp.iter().filter(|p| t.nhom.is_empty() || p.nhom == t.nhom) {
-        for (c, v) in &p.ts { gia_tri.entry(c).or_default().insert(v); }
+    let mut dong: BTreeMap<&str, usize> = Default::default();
+    for p in &theo_chu {
+        *nhom.entry(&p.nhom).or_default() += 1;
+        if !t.nhom.is_empty() && trong_nhom(p) { *dong.entry(&p.dong_sp).or_default() += 1 }
     }
-    let mut cot: Vec<&str> = if t.nhom.is_empty() { thong_so::COT_CHUNG.to_vec() } else { gia_tri.keys().copied().collect() };
+    // Nhóm không khớp chữ đang tìm vẫn có mặt với số 0, để người dùng chuyển sang được.
+    for p in &k.sp { nhom.entry(&p.nhom).or_default(); }
+    if !t.dong.is_empty() { dong.entry(&t.dong).or_default(); }
+
+    // Cột phụ thuộc nhóm và dòng sản phẩm, không phụ thuộc chữ đang gõ, để bảng không nhảy cột khi gõ.
+    let cot: BTreeSet<&str> = if t.nhom.is_empty() { thong_so::COT_CHUNG.into() } else {
+        k.sp.iter().filter(|p| trong_nhom(p) && trong_dong(p)).flat_map(|p| p.ts.iter().map(|x| x.0.as_str())).collect()
+    };
+    let mut cot: Vec<&str> = cot.into_iter().collect();
     cot.sort_by_key(|c| (thong_so::thu_tu(c), *c));
+
+    let mut ds = theo_chu;
+    ds.retain(|p| trong_nhom(p) && trong_dong(p));
     let cot_loc: Vec<Value> = cot.iter().map(|c| {
-        let mut v: Vec<&str> = gia_tri.get(c).into_iter().flatten().copied().collect();
-        v.sort_by_cached_key(|x| khoa_xep(x));
-        if *c == thong_so::MO_TA || v.len() > 300 { v.clear() }
+        let mut dem: HashMap<&str, usize> = HashMap::new();
+        if *c != thong_so::MO_TA {
+            for p in ds.iter().filter(|p| dat(p, c)) {
+                if let Some(v) = thong_so::lay(&p.ts, c) { *dem.entry(v).or_default() += 1 }
+            }
+            if let Some(v) = loc.get(*c) { dem.entry(v).or_default(); }
+        }
+        let mut v: Vec<(&str, usize)> = dem.into_iter().collect();
+        v.sort_by_cached_key(|x| khoa_xep(x.0));
+        if v.len() > 300 { v.clear() }
         json!({ "ten": c, "loc": v })
     }).collect();
-    let loc: HashMap<String, String> = serde_json::from_str(&t.loc).unwrap_or_default();
-    let mut ds = k.tim(&t.q, &t.nhom);
-    ds.retain(|p| loc.iter().all(|(c, v)| thong_so::lay(&p.ts, c) == Some(v)));
-    let trang: Vec<_> = ds.iter().skip(t.trang.saturating_mul(100)).take(100).collect();
+    ds.retain(|p| dat(p, ""));
+
+    let sl = t.sl.unwrap_or(100).min(200);
+    let trang: Vec<_> = ds.iter().skip(t.trang.saturating_mul(sl)).take(sl).collect();
     let kem = tep::cua(&a.db(), &trang.iter().map(|p| p.id).collect::<Vec<_>>()).unwrap_or_default();
-    let dong: Vec<Value> = trang.into_iter().map(|p| {
-        let ts: serde_json::Map<String, Value> = p.ts.iter().map(|(c, v)| (c.clone(), json!(v))).collect();
-        json!({"id":p.id,"nhom":p.nhom,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"ts":ts,"tep":kem.get(&p.id).cloned().unwrap_or_default()})
-    }).collect();
-    Json(json!({ "tong": ds.len(), "dong": dong, "nhom": nhom, "cot": cot_loc }))
+    let dong_ds: Vec<Value> = trang.into_iter().map(|p| hang_json(p, kem.get(&p.id))).collect();
+    Json(json!({ "tong": ds.len(), "dong": dong_ds, "nhom": nhom, "dong_sp": dong, "cot": cot_loc }))
+}
+fn hang_json(p: &khop::SanPham, tep: Option<&Vec<Value>>) -> Value {
+    let ts: serde_json::Map<String, Value> = p.ts.iter().map(|(c, v)| (c.clone(), json!(v))).collect();
+    json!({"id":p.id,"nhom":p.nhom,"dong_sp":p.dong_sp,"sku":p.sku,"ma":p.ma,"hang":p.hang,"don_vi":p.don_vi,"gia":p.gia,"ts":ts,"tep":tep.cloned().unwrap_or_default()})
 }
 
 #[derive(Deserialize)]
@@ -614,14 +642,21 @@ async fn dong_chuyen(State(a): S, Path(id): Path<i64>, Json(x): Json<Chuyen>) ->
 }
 
 #[derive(Deserialize)]
-struct MoTa { #[serde(default)] mo_ta: String, #[serde(default)] q: String }
+struct MoTa { #[serde(default)] mo_ta: String, #[serde(default)] ma: String }
+/// Mã phù hợp với câu mô tả, kèm bộ lọc nên chọn sẵn để người dùng xem tiếp các mã tương đương.
 async fn goi_y(State(a): S, Query(m): Query<MoTa>) -> Json<Value> {
     let k = a.kho();
-    if m.q.trim().is_empty() {
-        return Json(json!({ "ds": k.goi_y(&m.mo_ta), "ket_qua": k.tu_dien(&m.mo_ta, "", None) }));
-    }
-    let ds: Vec<_> = k.tim(&m.q, "").into_iter().take(60).map(|p| json!({"ma":p.ma,"hang":p.hang,"gia":p.gia,"nhom":p.nhom,"quy_cach":thong_so::ghep(&p.ts)})).collect();
-    Json(json!({ "ds": ds }))
+    let ds = k.goi_y(&m.mo_ta);
+    // Mã đang dùng được ưu tiên làm mốc, không có thì lấy mã gợi ý đầu tiên. Bộ nhiều món thì lấy món đầu.
+    let moc = [Some(m.ma.as_str()), ds.first().map(|x| x.ma.as_str())].into_iter().flatten()
+        .flat_map(|x| [Some(x), x.split(" + ").next(), x.split(" | ").next()]).flatten()
+        .find_map(|x| k.theo_ma.get(&khop::chuan_ma(x)).map(|&i| &k.sp[i]));
+    let bo = moc.map(|p| {
+        let loc: serde_json::Map<String, Value> = [thong_so::CUC, thong_so::DONG, "Setting Current (A)", "Measurement Range"].iter()
+            .filter_map(|c| Some((c.to_string(), json!(thong_so::lay(&p.ts, c)?)))).collect();
+        json!({ "nhom": p.nhom, "loc": loc })
+    });
+    Json(json!({ "ds": ds, "bo": bo }))
 }
 
 // ---------- Cài đặt ----------

@@ -50,6 +50,8 @@ pub struct SanPham {
     pub quy_cach: String,
     /// Thông số đã tách thành từng cột, theo đúng thứ tự hiển thị.
     pub ts: crate::thong_so::Bo,
+    /// Dòng sản phẩm đọc từ tên mã, ví dụ NXM, NXMLE, NVF5.
+    pub dong_sp: String,
     pub tim: String,
     pub t: ThuocTinh,
 }
