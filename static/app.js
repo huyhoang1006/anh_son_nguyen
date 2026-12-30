@@ -685,30 +685,11 @@ function hopKhach(k) {
 let dsGN = [];
 async function trangGhiNho() {
   dsGN = await goi('ghi-nho');
-  const trong = k => (k.gia_bang ?? k.gia) == null, n = dsGN.filter(trong).length;
+  const trong = k => (k.gia_bang ?? k.gia) == null;
   dsGN.sort((a, b) => trong(b) - trong(a));
-  khung('ghi-nho').innerHTML = `<div class="dau"><h1>Ghi nhớ</h1><button class="ch" data-act="gn-moi">Thêm ghi nhớ</button></div><p class="mo" style="margin:-8px 0 14px;max-width:80ch">Gặp đúng mô tả này trong biểu của khách, phần mềm dùng luôn mã và giá dưới đây thay vì tự dò. Mã có trong bảng giá thì lấy giá của bảng giá. Điền giá xong thì sang báo giá bấm Cập nhật giá.</p>
-  ${n ? `<div class="canh" style="margin-bottom:14px;border-radius:8px"><span><b>${n} món chưa có giá vốn.</b> Gõ giá vào ô trống rồi nhấn Enter.</span></div>` : ''}
-  <div class="the cuon">${dsGN.length ? `<table><thead><tr><th>Mô tả thiết bị</th><th>Mã hàng</th><th>Hãng</th><th class="so">Giá vốn sẽ dùng</th><th></th></tr></thead><tbody>${dsGN.map(k => `<tr><td class="mt">${esc(k.mo_ta)}</td><td class="ma">${veMa(k.ma)}</td><td>${esc(k.hang)}</td><td class="so">${k.gia_bang != null ? `<b>${tien(k.gia_bang)}</b><br><span class="mo nh">theo bảng giá</span>` : `<input class="o-gia" data-gn="${k.id}" inputmode="numeric" value="${tien(k.gia)}" aria-label="Giá vốn của ${esc(k.mo_ta.split('\n')[0])}">`}</td><td><div class="tac an"><button data-act="gn-sua" data-id="${k.id}">Sửa</button><button class="xoa" data-act="gn-xoa" data-id="${k.id}">Xóa</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="trong"><h2>Chưa ghi nhớ gì</h2><p>Khi sửa một vật tư, chọn ô “Ghi nhớ mã và giá cho các báo giá sau”.</p></div>'}</div>`;
+  khung('ghi-nho').innerHTML = `<div class="dau"><h1>Ghi nhớ</h1><button class="ch" data-act="gn-moi">Thêm ghi nhớ</button></div><p class="mo" style="margin:-8px 0 14px;max-width:80ch">Gặp đúng mô tả này trong biểu của khách, phần mềm dùng luôn mã và giá dưới đây thay vì tự dò. Mã có trong bảng giá thì lấy giá của bảng giá. Món chưa có giá thì bấm Sửa để điền, rồi sang báo giá bấm Cập nhật giá.</p>
+  <div class="the cuon">${dsGN.length ? `<table><thead><tr><th>Mô tả thiết bị</th><th>Mã hàng</th><th>Hãng</th><th class="so">Giá vốn sẽ dùng</th><th></th></tr></thead><tbody>${dsGN.map(k => `<tr><td class="mt">${esc(k.mo_ta)}</td><td class="ma">${veMa(k.ma)}</td><td>${esc(k.hang)}</td><td class="so">${trong(k) ? '<span class="mo">----</span>' : `<b>${tien(k.gia_bang ?? k.gia)}</b>`}${k.gia_bang != null ? '<br><span class="mo nh">theo bảng giá</span>' : ''}</td><td><div class="tac an"><button data-act="gn-sua" data-id="${k.id}">Sửa</button><button class="xoa" data-act="gn-xoa" data-id="${k.id}">Xóa</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="trong"><h2>Chưa ghi nhớ gì</h2><p>Khi sửa một vật tư, chọn ô “Ghi nhớ mã và giá cho các báo giá sau”.</p></div>'}</div>`;
 }
-// Điền giá ngay trong bảng Ghi nhớ; giữ nguyên thứ tự dòng để điền lần lượt từ trên xuống.
-chinh.addEventListener('change', async e => {
-  const id = Number(e.target.dataset?.gn), k = id && dsGN.find(x => x.id === id); if (!k) return;
-  try {
-    const gia = docTien(e.target.value);
-    await sua('ghi-nho/' + id, { mo_ta: k.mo_ta, ma: k.ma, hang: k.hang, gia });
-    k.gia = gia; e.target.value = tien(gia); e.target.classList.toggle('sai', false);
-    const n = dsGN.filter(x => (x.gia_bang ?? x.gia) == null).length, b = $('.canh b', khung('ghi-nho'));
-    if (b) b.textContent = n ? `${n} món chưa có giá vốn.` : 'Đã điền đủ giá.';
-    bao('Đã lưu giá');
-  } catch (x) { bao(x.message, true); e.target.value = tien(k.gia); }
-});
-chinh.addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || !e.target.dataset?.gn) return;
-  e.preventDefault();
-  const o = [...khung('ghi-nho').querySelectorAll('[data-gn]')], s = o[o.indexOf(e.target) + 1];
-  s ? s.focus() : e.target.blur();
-});
 function hopGhiNho(k) {
   const x = k || {};
   moHop({
