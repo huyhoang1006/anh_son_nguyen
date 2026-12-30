@@ -254,10 +254,13 @@ pub fn nap_dong_chua_gia_lan_dau(c: &mut Connection, goc: &Path) -> std::result:
 /// Đưa vào Ghi nhớ các món có giá nhập tay trong báo giá cũ mà mã không có trong bảng giá (vỏ tủ, biến dòng Gelex...).
 /// Trang chính ghi đúng mô tả; các trang phương án khác (ví dụ Mitsubishi) trùng mô tả với trang chính nên thêm
 /// tên hãng vào sau, để "MCCB 3P 400A 36kA" vẫn ra hàng Chint. Không đè lên ghi nhớ người dùng đã có.
+/// Món chưa có giá ở đâu cả (vỏ tủ các cỡ, thanh cái, nhân công...) cũng được liệt kê, để trống giá cho người dùng điền.
 pub fn hoc_gia_tay_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Result<(), String> {
     let e = |e: rusqlite::Error| e.to_string();
     let da: Option<String> = c.query_row("SELECT gia_tri FROM cai_dat WHERE khoa='_da_hoc_gia_tay'", [], |r| r.get(0)).optional().map_err(e)?;
-    let (None, Ok(b), Ok(cd)) = (da, std::fs::read(goc.join("bao_gia_mau.xlsx")), std::fs::read(goc.join("cai_dat.json"))) else { return Ok(()) };
+    // "1": máy đã học các món có giá ở bản 1.7.2, chỉ còn thiếu các món chưa có giá.
+    if da.as_deref() == Some("2") { return Ok(()) }
+    let (Ok(b), Ok(cd)) = (std::fs::read(goc.join("bao_gia_mau.xlsx")), std::fs::read(goc.join("cai_dat.json"))) else { return Ok(()) };
     let cd: Value = serde_json::from_slice(&cd).unwrap_or(json!({}));
     let Some(chinh) = cd["hoc_tu_trang"].as_str() else { return Ok(()) };
     let kho = tai_kho(c).map_err(e)?;
@@ -265,7 +268,7 @@ pub fn hoc_gia_tay_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Resul
     trang.extend(doc_excel::cac_trang_bieu(b.clone())?.into_iter().map(|t| t.0).filter(|t| t != chinh));
     let tx = c.transaction().map_err(e)?;
     let mut da_hoc: Vec<(String, String, Option<i64>)> = vec![];
-    for t in &trang {
+    for t in trang.iter().filter(|_| da.is_none()) {
         let Ok(bieu) = doc_excel::doc_bieu(b.clone(), Some(t)) else { continue };
         for d in bieu.tu.iter().flat_map(|t| &t.dong).filter(|d| !d.la_nhom && d.don_gia.is_some_and(|g| g > 0)) {
             let mon = (khop::khoa(&d.mo_ta), khop::chuan_ma(&d.ma), d.don_gia);
@@ -277,7 +280,14 @@ pub fn hoc_gia_tay_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Resul
             tx.execute("INSERT OR IGNORE INTO ghi_nho(khoa,mo_ta,ma,hang,gia) VALUES(?,?,?,?,?)", params![khop::khoa(&mo_ta), mo_ta.trim(), d.ma.trim(), d.hang.trim(), d.don_gia]).map_err(e)?;
         }
     }
-    tx.execute("INSERT OR REPLACE INTO cai_dat VALUES('_da_hoc_gia_tay','1')", []).map_err(e)?;
+    for t in &trang {
+        let Ok(bieu) = doc_excel::doc_bieu(b.clone(), Some(t)) else { continue };
+        for d in bieu.tu.iter().flat_map(|t| &t.dong).filter(|d| !d.la_nhom && d.don_gia.is_none_or(|g| g <= 0)) {
+            if kho.gia_theo_ma(&d.ma).is_some() || kho.tu_dien(&d.mo_ta, "", None).don_gia.is_some() { continue }
+            tx.execute("INSERT OR IGNORE INTO ghi_nho(khoa,mo_ta,ma,hang,gia) VALUES(?,?,?,?,NULL)", params![khop::khoa(&d.mo_ta), d.mo_ta.trim(), d.ma.trim(), d.hang.trim()]).map_err(e)?;
+        }
+    }
+    tx.execute("INSERT OR REPLACE INTO cai_dat VALUES('_da_hoc_gia_tay','2')", []).map_err(e)?;
     tx.commit().map_err(e)
 }
 

@@ -80,6 +80,9 @@ fn hieu_nhieu_cach_viet() {
         let r = k.tu_dien(mt, "", None);
         assert_eq!((r.ma.as_str(), r.trang_thai.as_str(), r.don_gia.is_some()), (ma, tt, true), "{mt}");
     }
+    // Món chưa có giá cũng nằm trong Ghi nhớ, giá để trống.
+    let vo = k.tu_dien("Vỏ tủ điện:\n- Kích thước: C1800xR800xS450mm\n- Tủ trong nhà, hai lớp cánh, form 1\n- Độ dày tôn 1.5/2 mm\n- Sơn tĩnh điện màu RAL7032", "", None);
+    assert_eq!((vo.don_gia, vo.trang_thai.as_str(), vo.ly_do.contains("Ghi nhớ")), (None, "chua", true));
     assert_eq!(k.tu_dien("MCCB 3P 250A 36kA Mitsubishi", "", None).trang_thai, "can_kiem");
     // Gõ tay ngắn gọn, thứ tự tùy ý, có tên dòng hàng hoặc mã hàng.
     for (mt, ma) in [

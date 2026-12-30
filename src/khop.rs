@@ -775,6 +775,12 @@ impl Kho {
         }
         if let Some(n) = self.ghi_nho.get(&khoa(mo_ta)).or_else(|| self.ghi_nho.get(self.nho_long.get(&khoa_long(mo_ta))?.as_ref()?)) {
             let gia = self.gia_theo_ma(&n.ma).map(|x| x.0).or(n.gia);
+            if gia.is_none() {
+                // Ghi nhớ còn để trống cả mã lẫn giá thì chưa quyết định được gì, vẫn dò bảng giá như thường.
+                let k = if n.ma.is_empty() { self.do_bang_gia(mo_ta) } else { KetQua::default() };
+                if k.don_gia.is_some() { return k }
+                return KetQua { ma: n.ma.clone(), hang: n.hang.clone(), don_gia: None, trang_thai: "chua".into(), ly_do: "Có trong Ghi nhớ nhưng chưa điền giá".into() };
+            }
             return KetQua { ma: n.ma.clone(), hang: n.hang.clone(), don_gia: gia, trang_thai: "nho".into(), ly_do: "Theo lựa chọn đã ghi nhớ".into() };
         }
         if !ma_co_san.is_empty() || gia_co_san.is_some() {
@@ -784,6 +790,10 @@ impl Kho {
                 ly_do: if self.theo_ma.contains_key(&chuan_ma(ma_co_san)) { "Mã này có trong bảng giá nhưng chưa có giá" } else if ma_co_san.is_empty() { "Giá lấy từ tệp, không đối chiếu được với bảng giá" } else { "Mã này không có trong bảng giá" }.into(),
             };
         }
+        self.do_bang_gia(mo_ta)
+    }
+
+    fn do_bang_gia(&self, mo_ta: &str) -> KetQua {
         if let Some(p) = self.ma_trong_mo_ta(mo_ta) {
             let co = p.gia > 0;
             return KetQua {
