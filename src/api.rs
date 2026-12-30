@@ -481,7 +481,8 @@ async fn bg_tu_so_do(State(a): S, Json(x): Json<SoDo>) -> Kq {
             let mut k = if d.la_nhom { Default::default() } else { kho.tu_dien(&d.mo_ta, "", None) };
             // Chỗ bản vẽ ghi thiếu thì dù tìm được mã cũng phải nhắc kiểm lại.
             if !d.nhac.trim().is_empty() {
-                if k.don_gia.is_some() && k.trang_thai == "dung" { k.trang_thai = "can_kiem".into(); k.ly_do.clear(); }
+                if k.don_gia.is_some() && k.trang_thai == "dung" { k.ly_do.clear() }
+                if k.don_gia.is_some() { k.trang_thai = "can_kiem".into() }
                 k.ly_do = [d.nhac.trim(), k.ly_do.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
             }
             let dv = if d.don_vi.is_empty() && !d.la_nhom { don_vi_cua(&kho, &k.ma) } else { d.don_vi.clone() };

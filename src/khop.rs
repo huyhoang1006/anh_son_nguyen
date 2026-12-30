@@ -72,6 +72,8 @@ pub struct Kho {
     pub sp: Vec<SanPham>,
     pub theo_ma: HashMap<String, usize>,
     pub ghi_nho: HashMap<String, GhiNho>,
+    /// Khóa lỏng dẫn tới khóa đúng trong `ghi_nho`; None là có hai ghi nhớ khác nhau cùng khóa lỏng, không dùng được.
+    nho_long: HashMap<String, Option<String>>,
     pub khung_mccb: f64,
     /// Tên các dòng hàng có trong bảng giá, chữ thường.
     pub dong_hang: Vec<String>,
@@ -153,6 +155,27 @@ pub fn bo_dau(s: &str) -> String {
 /// Khóa để nhận ra hai câu mô tả giống nhau.
 pub fn khoa(s: &str) -> String {
     bo_dau(s).trim_end_matches(['.', ',', ';', ':']).to_string()
+}
+
+/// Khóa lỏng để so Ghi nhớ: bỏ dấu phẩy, nối số với đơn vị ("36 kA" thành "36ka") và không kể thứ tự.
+/// Có hai số cùng đơn vị ("vào 100A ra 50A") thì thứ tự mang nghĩa nên giữ nguyên thứ tự.
+fn khoa_long(s: &str) -> String {
+    let s = khoa(s);
+    let mut tu: Vec<String> = vec![];
+    for w in s.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|w| !w.is_empty()) {
+        match tu.last_mut() {
+            Some(t) if t.chars().all(|c| c.is_ascii_digit() || c == '.') && ["a", "ka", "ma", "v", "kv", "kw", "kvar", "p"].contains(&w) => t.push_str(w),
+            _ => tu.push(w.to_string()),
+        }
+    }
+    let mut dv: Vec<&str> = tu.iter().filter(|t| t.starts_with(|c: char| c.is_ascii_digit())).map(|t| t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')).collect();
+    let n = dv.len();
+    dv.sort();
+    dv.dedup();
+    if dv.len() == n {
+        tu.sort();
+    }
+    tu.join(" ")
 }
 
 pub fn chuan_ma(s: &str) -> String {
@@ -397,7 +420,13 @@ impl Kho {
         let mut dong_hang: Vec<String> = sp.iter().map(|p| p.dong_sp.to_lowercase()).filter(|d| d.len() >= 3).collect();
         dong_hang.sort();
         dong_hang.dedup();
-        Kho { sp, theo_ma, ghi_nho, khung_mccb, dong_hang }
+        let mut nho_long: HashMap<String, Option<String>> = HashMap::new();
+        for (k, n) in &ghi_nho {
+            nho_long.entry(khoa_long(k)).and_modify(|c| {
+                if c.as_ref().is_some_and(|c| ghi_nho[c].ma != n.ma || ghi_nho[c].gia != n.gia) { *c = None }
+            }).or_insert_with(|| Some(k.clone()));
+        }
+        Kho { sp, theo_ma, ghi_nho, nho_long, khung_mccb, dong_hang }
     }
 
     /// Giá của một mã. " + " là bộ gồm nhiều món (cộng giá), " | " là chọn một trong các mã (lấy trung bình).
@@ -729,7 +758,7 @@ impl Kho {
                 return KetQua { ma: ma_co_san.into(), hang: h, don_gia: Some(g), trang_thai: "dung".into(), ly_do: "Theo mã ghi sẵn trong biểu".into() };
             }
         }
-        if let Some(n) = self.ghi_nho.get(&khoa(mo_ta)) {
+        if let Some(n) = self.ghi_nho.get(&khoa(mo_ta)).or_else(|| self.ghi_nho.get(self.nho_long.get(&khoa_long(mo_ta))?.as_ref()?)) {
             let gia = self.gia_theo_ma(&n.ma).map(|x| x.0).or(n.gia);
             return KetQua { ma: n.ma.clone(), hang: n.hang.clone(), don_gia: gia, trang_thai: "nho".into(), ly_do: "Theo lựa chọn đã ghi nhớ".into() };
         }

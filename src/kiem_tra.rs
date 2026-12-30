@@ -62,6 +62,18 @@ fn hieu_nhieu_cach_viet() {
     ] {
         assert_eq!(k.tu_dien(mt, "", None).ma, ma, "{mt}");
     }
+    // Ghi nhớ khớp cả khi gõ khác thứ tự, thêm dấu phẩy, tách đơn vị; nhưng không khớp nhầm.
+    {
+        let nho = |ds: &[(&str, &str)]| Kho::tao(vec![], ds.iter().map(|(m, ma)| (crate::khop::khoa(m), crate::khop::GhiNho { ma: ma.to_string(), hang: String::new(), gia: Some(1000) })).collect(), 125.0);
+        let n = nho(&[("MCCB 3P 400A 36kA", "RIENG"), ("Bộ chuyển vào 100A ra 50A", "BO"), ("MCB 1P 20A", "X"), ("20A MCB 1P", "Y")]);
+        for mt in ["mccb 3p 400a 36ka", "36kA MCCB 400A 3P", "MCCB 3P, 400A, 36 kA"] {
+            assert_eq!(n.tu_dien(mt, "", None).ma, "RIENG", "{mt}");
+        }
+        for mt in ["MCCB 3P 400A 50kA", "MCCB 4P 400A 36kA", "Bộ chuyển vào 50A ra 100A", "1P MCB 20A"] {
+            assert_eq!(n.tu_dien(mt, "", None).ma, "", "{mt}");
+        }
+        assert_eq!(n.tu_dien("MCB 1P 20A", "", None).ma, "X");
+    }
     // Gõ tay ngắn gọn, thứ tự tùy ý, có tên dòng hàng hoặc mã hàng.
     for (mt, ma) in [
         ("MCCB 3P 630A 50kA", "NXM-630S/3300 630A"),
