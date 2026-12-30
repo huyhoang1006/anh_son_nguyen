@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS khach_hang(
   email TEXT NOT NULL DEFAULT '', sdt TEXT NOT NULL DEFAULT '', mst TEXT NOT NULL DEFAULT '', ghi_chu TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS bao_gia(
   id INTEGER PRIMARY KEY, so TEXT NOT NULL, tieu_de TEXT NOT NULL DEFAULT '', ngay TEXT NOT NULL,
-  khach TEXT NOT NULL DEFAULT '{}', he_so REAL NOT NULL DEFAULT 1.6, vat REAL NOT NULL DEFAULT 8,
+  khach TEXT NOT NULL DEFAULT '{}', he_so REAL NOT NULL DEFAULT 1.6, vat REAL NOT NULL DEFAULT 8, lam_tron INTEGER NOT NULL DEFAULT 1000,
   trang_thai TEXT NOT NULL DEFAULT 'nhap', ghi_chu TEXT NOT NULL DEFAULT '',
   tao_luc TEXT NOT NULL DEFAULT (datetime('now','localtime')), sua_luc TEXT NOT NULL DEFAULT (datetime('now','localtime')));
 CREATE TABLE IF NOT EXISTS tu_dien(
@@ -60,6 +60,11 @@ pub fn mo(duong_dan: &Path) -> Result<Connection> {
     let c = Connection::open(duong_dan)?;
     c.execute_batch("PRAGMA journal_mode=TRUNCATE; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
     c.execute_batch(BANG)?;
+    // Bản cũ để mức làm tròn chung cho mọi báo giá, đổi cài đặt là báo giá đã gửi khách cũng đổi tiền theo.
+    if c.query_row("SELECT count(*) FROM pragma_table_info('bao_gia') WHERE name='lam_tron'", [], |r| r.get::<_, i64>(0))? == 0 {
+        c.execute_batch("ALTER TABLE bao_gia ADD COLUMN lam_tron INTEGER NOT NULL DEFAULT 1000")?;
+        c.execute("UPDATE bao_gia SET lam_tron=?", [doc_cai_dat(&c)?["lam_tron"].as_i64().unwrap_or(1000)])?;
+    }
     Ok(c)
 }
 
@@ -246,6 +251,36 @@ pub fn nap_dong_chua_gia_lan_dau(c: &mut Connection, goc: &Path) -> std::result:
     Ok(())
 }
 
+/// Đưa vào Ghi nhớ các món có giá nhập tay trong báo giá cũ mà mã không có trong bảng giá (vỏ tủ, biến dòng Gelex...).
+/// Trang chính ghi đúng mô tả; các trang phương án khác (ví dụ Mitsubishi) trùng mô tả với trang chính nên thêm
+/// tên hãng vào sau, để "MCCB 3P 400A 36kA" vẫn ra hàng Chint. Không đè lên ghi nhớ người dùng đã có.
+pub fn hoc_gia_tay_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Result<(), String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    let da: Option<String> = c.query_row("SELECT gia_tri FROM cai_dat WHERE khoa='_da_hoc_gia_tay'", [], |r| r.get(0)).optional().map_err(e)?;
+    let (None, Ok(b), Ok(cd)) = (da, std::fs::read(goc.join("bao_gia_mau.xlsx")), std::fs::read(goc.join("cai_dat.json"))) else { return Ok(()) };
+    let cd: Value = serde_json::from_slice(&cd).unwrap_or(json!({}));
+    let Some(chinh) = cd["hoc_tu_trang"].as_str() else { return Ok(()) };
+    let kho = tai_kho(c).map_err(e)?;
+    let mut trang = vec![chinh.to_string()];
+    trang.extend(doc_excel::cac_trang_bieu(b.clone())?.into_iter().map(|t| t.0).filter(|t| t != chinh));
+    let tx = c.transaction().map_err(e)?;
+    let mut da_hoc: Vec<(String, String, Option<i64>)> = vec![];
+    for t in &trang {
+        let Ok(bieu) = doc_excel::doc_bieu(b.clone(), Some(t)) else { continue };
+        for d in bieu.tu.iter().flat_map(|t| &t.dong).filter(|d| !d.la_nhom && d.don_gia.is_some_and(|g| g > 0)) {
+            let mon = (khop::khoa(&d.mo_ta), khop::chuan_ma(&d.ma), d.don_gia);
+            if kho.gia_theo_ma(&d.ma).is_some() || da_hoc.contains(&mon) { continue }
+            let mo_ta = if t == chinh { d.mo_ta.clone() } else {
+                format!("{} {}", d.mo_ta.split_whitespace().collect::<Vec<_>>().join(" "), d.hang.split('/').next().unwrap_or("").trim())
+            };
+            da_hoc.push(mon);
+            tx.execute("INSERT OR IGNORE INTO ghi_nho(khoa,mo_ta,ma,hang,gia) VALUES(?,?,?,?,?)", params![khop::khoa(&mo_ta), mo_ta.trim(), d.ma.trim(), d.hang.trim(), d.don_gia]).map_err(e)?;
+        }
+    }
+    tx.execute("INSERT OR REPLACE INTO cai_dat VALUES('_da_hoc_gia_tay','1')", []).map_err(e)?;
+    tx.commit().map_err(e)
+}
+
 /// Lần chạy đầu: nạp dữ liệu trong thư mục du_lieu_goc đặt cạnh tệp chạy.
 pub fn nap_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Result<(), String> {
     let da: Option<String> = c.query_row("SELECT gia_tri FROM cai_dat WHERE khoa='_da_nap'", [], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
@@ -269,16 +304,6 @@ pub fn nap_lan_dau(c: &mut Connection, goc: &Path) -> std::result::Result<(), St
     for t in ["qr", "dau_ky", "dau_trang"] {
         if let Some(b) = doc(&format!("{t}.png")) {
             c.execute("INSERT OR REPLACE INTO hinh VALUES(?,?)", params![t, b]).map_err(e)?;
-        }
-    }
-    // Học giá các món không có trong bảng giá (vỏ tủ, biến dòng...) từ báo giá cũ.
-    if let (Some(b), Some(trang)) = (doc("bao_gia_mau.xlsx"), cd["hoc_tu_trang"].as_str()) {
-        let kho = tai_kho(c).map_err(e)?;
-        for d in doc_excel::doc_bieu(b, Some(trang))?.tu.iter().flat_map(|t| &t.dong).filter(|d| !d.la_nhom) {
-            let co = kho.gia_theo_ma(&d.ma).is_some() || kho.tu_dien(&d.mo_ta, "", None).don_gia.is_some();
-            if !co && d.don_gia.is_some() {
-                luu_ghi_nho(c, &d.mo_ta, &d.ma, &d.hang, d.don_gia).map_err(e)?;
-            }
         }
     }
     c.execute("INSERT OR REPLACE INTO cai_dat VALUES('_da_nap','1'),('_da_nap_chua_gia','1')", []).map_err(e)?;

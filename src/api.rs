@@ -66,8 +66,7 @@ impl App {
 }
 
 fn doc_bg(c: &Connection, id: i64) -> Kq {
-    let lt = csdl::doc_cai_dat(c)?["lam_tron"].as_i64().unwrap_or(1000);
-    Ok(Json(serde_json::to_value(tinh::doc(c, id, lt)?).map_err(|e| sai(e.to_string()))?))
+    Ok(Json(serde_json::to_value(tinh::doc(c, id)?).map_err(|e| sai(e.to_string()))?))
 }
 /// Thao tác xong thì ghi giờ sửa và trả về trọn báo giá để giao diện vẽ lại.
 fn xong_bg(c: &Connection, id: i64) -> Kq {
@@ -358,24 +357,24 @@ async fn gn_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
 
 // ---------- Báo giá ----------
 #[derive(Deserialize)]
-struct BaoGiaSua { so: String, tieu_de: String, ngay: String, khach: Value, he_so: f64, vat: f64, trang_thai: String, #[serde(default)] ghi_chu: String }
+struct BaoGiaSua { so: String, tieu_de: String, ngay: String, khach: Value, he_so: f64, vat: f64, lam_tron: Option<i64>, trang_thai: String, #[serde(default)] ghi_chu: String }
 impl BaoGiaSua {
     fn kiem(&self) -> Result<(), Loi> {
         bat_buoc(&self.so, "số báo giá")?;
         if chrono::NaiveDate::parse_from_str(&self.ngay, "%Y-%m-%d").is_err() { return Err(sai("Ngày không hợp lệ")) }
         if !(self.he_so > 0.0 && self.he_so < 100.0) { return Err(sai("Hệ số giá bán phải lớn hơn 0")) }
         if !(0.0..=100.0).contains(&self.vat) { return Err(sai("Thuế VAT phải từ 0 đến 100")) }
+        if self.lam_tron.is_some_and(|x| !MUC_LAM_TRON.contains(&x)) { return Err(sai("Mức làm tròn không hợp lệ")) }
         if !["nhap", "da_gui", "chot", "truot"].contains(&self.trang_thai.as_str()) { return Err(sai("Trạng thái không hợp lệ")) }
         Ok(())
     }
 }
 async fn bg_ds(State(a): S) -> Kq {
     let c = a.db();
-    let lt = csdl::doc_cai_dat(&c)?["lam_tron"].as_i64().unwrap_or(1000);
     let ids: Vec<(i64, String)> = c.prepare("SELECT id,sua_luc FROM bao_gia ORDER BY id DESC")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
     let mut ds = vec![];
     for (id, sua) in ids {
-        let b = tinh::doc(&c, id, lt)?;
+        let b = tinh::doc(&c, id)?;
         ds.push(json!({"id":id,"so":b.so,"tieu_de":b.tieu_de,"ngay":b.ngay,"khach":b.khach["ten"],"trang_thai":b.trang_thai,"so_tu":b.tu.len(),"tong_cong":b.tong_cong,"thieu":b.thieu,"can_kiem":b.can_kiem,"sua_luc":sua}));
     }
     Ok(Json(json!(ds)))
@@ -384,7 +383,7 @@ fn tao_bg(c: &Connection, tieu_de: &str) -> Result<i64, Loi> {
     let cd = csdl::doc_cai_dat(c)?;
     let n: i64 = c.query_row("SELECT COALESCE(MAX(id),0)+1 FROM bao_gia", [], |r| r.get(0))?;
     let so = format!("{}{n:03}", cd["tien_to_so"].as_str().unwrap_or("BG-"));
-    c.execute("INSERT INTO bao_gia(so,tieu_de,ngay,he_so,vat) VALUES(?,?,date('now','localtime'),?,?)", params![so, tieu_de, cd["he_so"].as_f64().unwrap_or(1.6), cd["vat"].as_f64().unwrap_or(8.0)])?;
+    c.execute("INSERT INTO bao_gia(so,tieu_de,ngay,he_so,vat,lam_tron) VALUES(?,?,date('now','localtime'),?,?,?)", params![so, tieu_de, cd["he_so"].as_f64().unwrap_or(1.6), cd["vat"].as_f64().unwrap_or(8.0), cd["lam_tron"].as_i64().unwrap_or(1000)])?;
     Ok(c.last_insert_rowid())
 }
 async fn bg_them(State(a): S) -> Kq {
@@ -399,7 +398,7 @@ async fn bg_xem(State(a): S, Path(id): Path<i64>) -> Kq {
 async fn bg_sua(State(a): S, Path(id): Path<i64>, Json(b): Json<BaoGiaSua>) -> Kq {
     b.kiem()?;
     let c = a.db();
-    let _ = can(c.execute("UPDATE bao_gia SET so=?,tieu_de=?,ngay=?,khach=?,he_so=?,vat=?,trang_thai=?,ghi_chu=? WHERE id=?", params![b.so.trim(), b.tieu_de.trim(), b.ngay, b.khach.to_string(), b.he_so, b.vat, b.trang_thai, b.ghi_chu, id])?)?;
+    let _ = can(c.execute("UPDATE bao_gia SET so=?,tieu_de=?,ngay=?,khach=?,he_so=?,vat=?,lam_tron=COALESCE(?,lam_tron),trang_thai=?,ghi_chu=? WHERE id=?", params![b.so.trim(), b.tieu_de.trim(), b.ngay, b.khach.to_string(), b.he_so, b.vat, b.lam_tron, b.trang_thai, b.ghi_chu, id])?)?;
     xong_bg(&c, id)
 }
 async fn bg_xoa(State(a): S, Path(id): Path<i64>) -> Kq {
@@ -415,7 +414,7 @@ async fn bg_chep(State(a): S, Path(id): Path<i64>) -> Kq {
     let mut c = a.db();
     let tx = c.transaction()?;
     let moi = tao_bg(&tx, "")?;
-    let _ = can(tx.execute("UPDATE bao_gia SET (tieu_de,khach,he_so,vat,ghi_chu)=(SELECT tieu_de,khach,he_so,vat,ghi_chu FROM bao_gia WHERE id=?1) WHERE id=?2 AND EXISTS(SELECT 1 FROM bao_gia WHERE id=?1)", params![id, moi])?)?;
+    let _ = can(tx.execute("UPDATE bao_gia SET (tieu_de,khach,he_so,vat,lam_tron,ghi_chu)=(SELECT tieu_de,khach,he_so,vat,lam_tron,ghi_chu FROM bao_gia WHERE id=?1) WHERE id=?2 AND EXISTS(SELECT 1 FROM bao_gia WHERE id=?1)", params![id, moi])?)?;
     let tu: Vec<(i64, i64)> = tx.prepare("SELECT id,thu_tu FROM tu_dien WHERE bao_gia_id=? ORDER BY thu_tu,id")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
     for (t, tt) in tu { chep_tu(&tx, t, moi, tt, "")? }
     tx.commit()?;
@@ -538,7 +537,7 @@ struct Xuat { #[serde(default)] kieu: String }
 async fn bg_xuat(State(a): S, Path(id): Path<i64>, Query(x): Query<Xuat>) -> Kq<Response> {
     let c = a.db();
     let cd = csdl::doc_cai_dat(&c)?;
-    let bg = tinh::doc(&c, id, cd["lam_tron"].as_i64().unwrap_or(1000))?;
+    let bg = tinh::doc(&c, id)?;
     let hinh = |t: &str| c.query_row("SELECT du_lieu FROM hinh WHERE ten=?", [t], |r| r.get::<_, Vec<u8>>(0)).ok();
     // Bản đầy đủ có giá vốn; bản review thì không. Chỉ đúng chữ "day_du" mới ra giá vốn.
     let noi_bo = x.kieu == "day_du";
@@ -760,13 +759,34 @@ async fn cd_xem(State(a): S) -> Kq {
     let mut v = csdl::doc_cai_dat(&c)?;
     let h: Vec<String> = c.prepare("SELECT ten FROM hinh")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
     v["hinh"] = json!(h);
+    v["lech"] = json!(bg_lech(&c, &v)?);
     Ok(Json(v))
+}
+const MUC_LAM_TRON: [i64; 6] = [1, 10, 100, 1000, 10000, 100000];
+/// Các báo giá còn nháp đang dùng cách tính khác với cài đặt. Báo giá đã gửi, đã chốt thì không đụng tới.
+fn bg_lech(c: &Connection, cd: &Value) -> rusqlite::Result<Vec<Value>> {
+    c.prepare("SELECT id,so,he_so,vat,lam_tron,(SELECT count(*) FROM tu_dien t WHERE t.bao_gia_id=b.id AND t.he_so IS NOT NULL) FROM bao_gia b WHERE trang_thai='nhap' AND (abs(he_so-?1)>1e-9 OR abs(vat-?2)>1e-9 OR lam_tron<>?3) ORDER BY id DESC")?
+        .query_map(params![cd["he_so"].as_f64(), cd["vat"].as_f64(), cd["lam_tron"].as_i64()], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "so": r.get::<_, String>(1)?, "he_so": r.get::<_, f64>(2)?, "vat": r.get::<_, f64>(3)?, "lam_tron": r.get::<_, i64>(4)?, "tu_rieng": r.get::<_, i64>(5)? })))?.collect()
+}
+#[derive(Deserialize)]
+struct ApDungCaiDat { id: Vec<i64> }
+/// Đưa hệ số, thuế và mức làm tròn trong cài đặt vào các báo giá nháp được chọn.
+async fn cd_ap_dung(State(a): S, Json(x): Json<ApDungCaiDat>) -> Kq {
+    let mut c = a.db();
+    let cd = csdl::doc_cai_dat(&c)?;
+    let tx = c.transaction()?;
+    let mut n = 0;
+    for id in x.id {
+        n += tx.execute("UPDATE bao_gia SET he_so=?,vat=?,lam_tron=?,sua_luc=datetime('now','localtime') WHERE id=? AND trang_thai='nhap'", params![cd["he_so"].as_f64(), cd["vat"].as_f64(), cd["lam_tron"].as_i64(), id])?;
+    }
+    tx.commit()?;
+    Ok(Json(json!({ "so_luong": n })))
 }
 async fn cd_sua(State(a): S, Json(v): Json<Value>) -> Kq {
     let so = |k: &str| v.get(k).map(|x| x.as_f64().unwrap_or(-1.0));
     if so("he_so").is_some_and(|x| !(x > 0.0 && x < 100.0)) { return Err(sai("Hệ số giá bán phải lớn hơn 0")) }
     if so("vat").is_some_and(|x| !(0.0..=100.0).contains(&x)) { return Err(sai("Thuế VAT phải từ 0 đến 100")) }
-    if so("lam_tron").is_some_and(|x| ![1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0].contains(&x)) { return Err(sai("Mức làm tròn không hợp lệ")) }
+    if so("lam_tron").is_some_and(|x| !MUC_LAM_TRON.contains(&(x as i64))) { return Err(sai("Mức làm tròn không hợp lệ")) }
     let c = a.db();
     csdl::ghi_cai_dat(&c, &v)?;
     a.tai_lai(&c)?;
@@ -865,6 +885,7 @@ pub fn duong_dan(a: Arc<App>) -> Router {
         .route("/api/dong/{id}/chuyen", post(dong_chuyen))
         .route("/api/goi-y", get(goi_y))
         .route("/api/cai-dat", get(cd_xem).put(cd_sua))
+        .route("/api/cai-dat/ap-dung", post(cd_ap_dung))
         .route("/api/hinh/{ten}", get(hinh_xem).post(hinh_sua).delete(hinh_xoa))
         .route("/api/cap-nhat", get(cn_xem).post(cn_cai))
         .layer(DefaultBodyLimit::max(60 * 1024 * 1024))

@@ -52,7 +52,7 @@ async fn chay() -> Result<(), String> {
     let (nghe, cong) = nghe.ok_or("Không mở được cổng nội bộ")?;
 
     let mut c = csdl::mo(&dl.join("du_lieu.db")).map_err(|e| format!("Không mở được cơ sở dữ liệu: {e}"))?;
-    if let Err(e) = csdl::nap_lan_dau(&mut c, &thu_muc_goc()).and_then(|_| csdl::nap_dong_chua_gia_lan_dau(&mut c, &thu_muc_goc())).and_then(|_| csdl::nap_anh_lan_dau(&mut c, &thu_muc_goc(), &dl)) {
+    if let Err(e) = csdl::nap_lan_dau(&mut c, &thu_muc_goc()).and_then(|_| csdl::nap_dong_chua_gia_lan_dau(&mut c, &thu_muc_goc())).and_then(|_| csdl::hoc_gia_tay_lan_dau(&mut c, &thu_muc_goc())).and_then(|_| csdl::nap_anh_lan_dau(&mut c, &thu_muc_goc(), &dl)) {
         eprintln!("Nạp dữ liệu ban đầu lỗi: {e}");
         let _ = std::fs::write(dl.join("loi.txt"), &e);
     }

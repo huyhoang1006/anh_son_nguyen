@@ -10,6 +10,7 @@ fn kho_that() -> Option<(rusqlite::Connection, Kho)> {
     }
     let mut c = csdl::mo(Path::new(":memory:")).unwrap();
     csdl::nap_lan_dau(&mut c, goc).unwrap();
+    csdl::hoc_gia_tay_lan_dau(&mut c, goc).unwrap();
     let k = csdl::tai_kho(&c).unwrap();
     Some((c, k))
 }
@@ -74,6 +75,12 @@ fn hieu_nhieu_cach_viet() {
         }
         assert_eq!(n.tu_dien("MCB 1P 20A", "", None).ma, "X");
     }
+    // Giá nhập tay trong báo giá cũ mà bảng giá không có thì nằm trong Ghi nhớ.
+    for (mt, ma, tt) in [("Cầu chì hạ thế", "NRT28+RT28 -2A", "nho"), ("Biến dòng điện 1200/5A", "", "nho"), ("MCCB 3P 400A 36kA Mitsubishi", "NF400-CW 3P 400A", "nho"), ("Mitsubishi MCCB 36kA 3P 400A", "NF400-CW 3P 400A", "nho"), ("MCCB 3P 400A 36kA", "NXM-400S/3300 400A", "dung")] {
+        let r = k.tu_dien(mt, "", None);
+        assert_eq!((r.ma.as_str(), r.trang_thai.as_str(), r.don_gia.is_some()), (ma, tt, true), "{mt}");
+    }
+    assert_eq!(k.tu_dien("MCCB 3P 250A 36kA Mitsubishi", "", None).trang_thai, "can_kiem");
     // Gõ tay ngắn gọn, thứ tự tùy ý, có tên dòng hàng hoặc mã hàng.
     for (mt, ma) in [
         ("MCCB 3P 630A 50kA", "NXM-630S/3300 630A"),

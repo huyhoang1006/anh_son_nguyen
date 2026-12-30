@@ -37,7 +37,7 @@ pub fn xuat(bg: &BaoGiaDu, cd: &Value, tc: &TuyChon) -> Kq<Vec<u8>> {
         bia.set_name("Báo giá")?;
         let mut ct = Worksheet::new();
         ct.set_name(ten_ct)?;
-        let vt = trang_chi_tiet(&mut ct, bg, cd, tc)?;
+        let vt = trang_chi_tiet(&mut ct, bg, tc)?;
         trang_bia(&mut bia, bg, cd, tc, ten_ct, vt)?;
         wb.push_worksheet(bia);
         wb.push_worksheet(ct);
@@ -45,7 +45,7 @@ pub fn xuat(bg: &BaoGiaDu, cd: &Value, tc: &TuyChon) -> Kq<Vec<u8>> {
     wb.save_to_buffer()
 }
 
-fn trang_chi_tiet(s: &mut Worksheet, bg: &BaoGiaDu, cd: &Value, tc: &TuyChon) -> Kq<(u32, u16)> {
+fn trang_chi_tiet(s: &mut Worksheet, bg: &BaoGiaDu, tc: &TuyChon) -> Kq<(u32, u16)> {
     let co = |b: bool| {
         let f = Format::new().set_font_name("Times New Roman").set_font_size(10).set_border(FormatBorder::Thin)
             .set_align(FormatAlign::VerticalCenter).set_text_wrap();
@@ -78,7 +78,7 @@ fn trang_chi_tiet(s: &mut Worksheet, bg: &BaoGiaDu, cd: &Value, tc: &TuyChon) ->
     s.set_freeze_panes(3, 0)?;
     s.set_repeat_rows(0, 2)?;
 
-    let lam_tron = cd["lam_tron"].as_i64().unwrap_or(1000).max(1);
+    let lam_tron = bg.lam_tron.max(1);
     let so_0 = (lam_tron as f64).log10().round() as i32;
     let mut r = 3u32;
     let mut dong_tu = vec![];

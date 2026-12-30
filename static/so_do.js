@@ -205,7 +205,7 @@ const SoDo = (() => {
   const MO_TA = {
     cat: x => [x.loai || 'CB', x.cuc, x.khung && x.a ? `${x.khung}AF/${x.a}AT` : x.a != null ? x.a + 'A' : '', x.ma != null ? x.ma + 'mA' : '', x.ka != null ? x.ka + 'kA' : '', x.cong || ''].filter(Boolean).join(' '),
     contactor: x => ['Contactor', x.cuc || '3P', x.a != null ? x.a + 'A' : ''].filter(Boolean).join(' '),
-    nhiet: x => `Rơ le nhiệt ${x.dai[0]}-${x.dai[1]}A`, ct: x => `Biến dòng ${x.ty}`, chi: x => `Cầu chì ${x.a}A`, den: () => 'Đèn báo pha (Đỏ, Vàng, Xanh)',
+    nhiet: x => `Rơ le nhiệt ${x.dai[0]}-${x.dai[1]}A`, ct: x => `Biến dòng điện ${x.ty}`, chi: x => x.a === 2 ? 'Cầu chì hạ thế' : `Cầu chì hạ thế ${x.a}A`, den: () => 'Đèn báo pha (Đỏ, Vàng, Xanh)',
     pm: () => 'Đồng hồ đa năng', timer: () => 'Timer 24h', kwh: () => 'Công tơ điện', tu: x => `Tụ bù ${x.kvar}kVAr`, bo: x => x.ten,
   };
 

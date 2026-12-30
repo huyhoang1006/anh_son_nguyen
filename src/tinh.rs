@@ -16,15 +16,15 @@ pub struct Tu {
 }
 #[derive(Serialize, Clone, Debug)]
 pub struct BaoGiaDu {
-    pub id: i64, pub so: String, pub tieu_de: String, pub ngay: String, pub khach: Value, pub he_so: f64, pub vat: f64, pub trang_thai: String, pub ghi_chu: String,
+    pub id: i64, pub so: String, pub tieu_de: String, pub ngay: String, pub khach: Value, pub he_so: f64, pub vat: f64, pub lam_tron: i64, pub trang_thai: String, pub ghi_chu: String,
     pub tu: Vec<Tu>, pub tong_von: i64, pub tong: i64, pub tien_vat: i64, pub tong_cong: i64, pub bang_chu: String, pub thieu: usize, pub can_kiem: usize,
 }
 
-pub fn doc(c: &Connection, id: i64, lam_tron: i64) -> Result<BaoGiaDu> {
-    let mut bg = c.query_row("SELECT id,so,tieu_de,ngay,khach,he_so,vat,trang_thai,ghi_chu FROM bao_gia WHERE id=?", [id], |r| {
+pub fn doc(c: &Connection, id: i64) -> Result<BaoGiaDu> {
+    let mut bg = c.query_row("SELECT id,so,tieu_de,ngay,khach,he_so,vat,trang_thai,ghi_chu,lam_tron FROM bao_gia WHERE id=?", [id], |r| {
         Ok(BaoGiaDu {
             id: r.get(0)?, so: r.get(1)?, tieu_de: r.get(2)?, ngay: r.get(3)?, khach: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(Value::Null),
-            he_so: r.get(5)?, vat: r.get(6)?, trang_thai: r.get(7)?, ghi_chu: r.get(8)?,
+            he_so: r.get(5)?, vat: r.get(6)?, trang_thai: r.get(7)?, ghi_chu: r.get(8)?, lam_tron: r.get(9)?,
             tu: vec![], tong_von: 0, tong: 0, tien_vat: 0, tong_cong: 0, bang_chu: String::new(), thieu: 0, can_kiem: 0,
         })
     })?;
@@ -45,7 +45,7 @@ pub fn doc(c: &Connection, id: i64, lam_tron: i64) -> Result<BaoGiaDu> {
         t.can_kiem = vt().filter(|d| d.don_gia.is_some() && d.trang_thai == "can_kiem").count();
         t.he_so_dung = t.he_so.unwrap_or(bg.he_so);
         t.gia_von = von.round() as i64;
-        let lt = lam_tron.max(1) as f64;
+        let lt = bg.lam_tron.max(1) as f64;
         // Cộng một lượng rất nhỏ để tích số thực như 12.500*1,6 không bị làm tròn xuống sai.
         t.don_gia_ban = ((t.gia_von as f64 * t.he_so_dung / lt + 1e-9).round() * lt) as i64;
         t.thanh_tien = (t.don_gia_ban as f64 * t.so_luong).round() as i64;

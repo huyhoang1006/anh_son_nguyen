@@ -752,6 +752,21 @@ impl Kho {
 
     /// Tự điền mã và giá cho một dòng.
     pub fn tu_dien(&self, mo_ta: &str, ma_co_san: &str, gia_co_san: Option<i64>) -> KetQua {
+        let mut k = self.tu_dien_theo_mo_ta(mo_ta, ma_co_san, gia_co_san);
+        // Mô tả đòi hãng khác mà chỉ tìm được hàng trong bảng giá thì phải nhắc.
+        if ma_co_san.trim().is_empty() && k.don_gia.is_some() && matches!(k.trang_thai.as_str(), "dung" | "can_kiem") {
+            let s = bo_dau(mo_ta);
+            const HANG: [&str; 16] = ["mitsubishi", "schneider", "abb", "siemens", "ls", "hyundai", "fuji", "hitachi", "panasonic", "eaton", "legrand", "omron", "gelex", "sino", "terasaki", "himel"];
+            if let Some(h) = HANG.iter().find(|h| s.split(|c: char| !c.is_alphanumeric()).any(|w| w == **h) && !bo_dau(&k.hang).contains(**h)) {
+                let nhac = format!("Mô tả ghi hãng {}, mã này là của {}", h.to_uppercase(), k.hang);
+                k.ly_do = if k.trang_thai == "can_kiem" { format!("{nhac}. {}", k.ly_do) } else { nhac };
+                k.trang_thai = "can_kiem".into();
+            }
+        }
+        k
+    }
+
+    fn tu_dien_theo_mo_ta(&self, mo_ta: &str, ma_co_san: &str, gia_co_san: Option<i64>) -> KetQua {
         let ma_co_san = ma_co_san.trim();
         if !ma_co_san.is_empty() {
             if let Some((g, h)) = self.gia_theo_ma(ma_co_san) {
